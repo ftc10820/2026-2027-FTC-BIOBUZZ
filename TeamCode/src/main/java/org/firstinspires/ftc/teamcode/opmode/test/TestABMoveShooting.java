@@ -113,8 +113,8 @@ public class TestABMoveShooting extends InitOpMode {
                 ShotSolution solution = calculateShot(target);
                 boolean shotReady = ENABLE_ACTUATOR_TEST && shooterRequested
                         && solution.valid
-                        && ShotCalibration.TICKS_PER_FLYWHEEL_REV_CONFIRMED
-                        && ShotCalibration.TURRET_ENCODER_SCALE_CONFIRMED
+                        && TestShotCalibration.TICKS_PER_FLYWHEEL_REV_CONFIRMED
+                        && TestShotCalibration.TURRET_ENCODER_SCALE_CONFIRMED
                         && shooterMotor != null;
                 boolean turretAtTarget = false;
                 boolean shooterAtSpeed = false;
@@ -152,14 +152,14 @@ public class TestABMoveShooting extends InitOpMode {
         if (target == null || !target.valid) {
             return new ShotSolution(false, Double.NaN, Double.NaN);
         }
-        double rpm = ShotCalibration.rpmForDistance(target.cameraRangeMeters);
-        double turretDegrees = ShotCalibration.turretDegreesForDistance(target.cameraRangeMeters);
+        double rpm = TestShotCalibration.rpmForDistance(target.cameraRangeMeters);
+        double turretDegrees = TestShotCalibration.turretDegreesForDistance(target.cameraRangeMeters);
         return new ShotSolution(Double.isFinite(rpm) && rpm > 0.0
                 && Double.isFinite(turretDegrees), rpm, turretDegrees);
     }
 
     private boolean commandTurret(double targetDegrees) {
-        if (testTurret == null || !ShotCalibration.TURRET_ENCODER_SCALE_CONFIRMED) {
+        if (testTurret == null || !TestShotCalibration.TURRET_ENCODER_SCALE_CONFIRMED) {
             return false;
         }
         if (!testTurret.commandTestAngle(targetDegrees, TURRET_TEST_POWER)) {
@@ -169,7 +169,7 @@ public class TestABMoveShooting extends InitOpMode {
     }
 
     private boolean commandShooter(double targetFlywheelRpm) {
-        if (shooterMotor == null || !ShotCalibration.TICKS_PER_FLYWHEEL_REV_CONFIRMED
+        if (shooterMotor == null || !TestShotCalibration.TICKS_PER_FLYWHEEL_REV_CONFIRMED
                 || !Double.isFinite(targetFlywheelRpm) || targetFlywheelRpm <= 0.0) {
             return false;
         }
@@ -241,11 +241,11 @@ public class TestABMoveShooting extends InitOpMode {
         } else {
             telemetry.addLine("No shot setpoint: fresh tag/range must be inside the calibration table.");
         }
-        telemetry.addData("Encoder ratio confirmed", ShotCalibration.TICKS_PER_FLYWHEEL_REV_CONFIRMED);
-        telemetry.addData("Turret scale confirmed", ShotCalibration.TURRET_ENCODER_SCALE_CONFIRMED);
+        telemetry.addData("Encoder ratio confirmed", TestShotCalibration.TICKS_PER_FLYWHEEL_REV_CONFIRMED);
+        telemetry.addData("Turret scale confirmed", TestShotCalibration.TURRET_ENCODER_SCALE_CONFIRMED);
         telemetry.addData("Turret reached target", turretAtTarget);
         telemetry.addData("Shooter at speed", shooterAtSpeed);
-        if (shooterMotor != null && ShotCalibration.TICKS_PER_FLYWHEEL_REV_CONFIRMED) {
+        if (shooterMotor != null && TestShotCalibration.TICKS_PER_FLYWHEEL_REV_CONFIRMED) {
             double measuredRpm = Math.abs(shooterMotor.getVelocity())
                     * 60.0 / PIDConstants.TICKS_PER_REVOLUTION;
             telemetry.addData("Measured flywheel RPM", "%.0f", measuredRpm);

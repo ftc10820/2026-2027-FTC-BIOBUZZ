@@ -17,7 +17,29 @@ import java.util.concurrent.TimeUnit;
 
 import static org.firstinspires.ftc.teamcode.opmode.TrackingConfig.*;
 
-final class LimelightVision {
+public final class LimelightVision {
+    private static final long MAX_FRAME_AGE_MS = 100;
+
+    /** Immutable snapshot for consumers that need to make decisions from one accepted frame. */
+    public static final class TargetReading {
+        public final boolean valid;
+        public final int fiducialId;
+        public final double txDegrees;
+        public final double tyDegrees;
+        public final double cameraRangeMeters;
+        /** Monotonic capture time in seconds, suitable for frame de-duplication within this process. */
+        public final double frameTimestamp;
+
+        private TargetReading(boolean valid, int fiducialId, double txDegrees,
+                              double tyDegrees, double cameraRangeMeters, double frameTimestamp) {
+            this.valid = valid;
+            this.fiducialId = fiducialId;
+            this.txDegrees = txDegrees;
+            this.tyDegrees = tyDegrees;
+            this.cameraRangeMeters = cameraRangeMeters;
+            this.frameTimestamp = frameTimestamp;
+        }
+    }
 
     private final Limelight3A camera;
     private final int selectedPipeline;
@@ -32,7 +54,7 @@ final class LimelightVision {
     private String tagIds = "";
     private FiducialResult target, detected;
 
-    LimelightVision(Limelight3A camera, int selectedPipeline) {
+    public LimelightVision(Limelight3A camera, int selectedPipeline) {
         this.camera = camera;
         this.selectedPipeline = selectedPipeline;
         if (camera == null) {
@@ -50,7 +72,7 @@ final class LimelightVision {
         }
     }
 
-    void startStatusPolling() {
+    public void startStatusPolling() {
         if (camera == null) {
             return;
         }
@@ -91,7 +113,7 @@ final class LimelightVision {
         }
     }
 
-    void update() { update(null, System.nanoTime()); }
+    public void update() { update(null, System.nanoTime()); }
 
     void update(HiveSide wanted, long now) {
         newFrame = ambiguous = false;
@@ -185,7 +207,30 @@ final class LimelightVision {
         tagIds = "";
     }
 
-    void addTelemetry(Telemetry telemetry) {
+    /**
+     * Returns a snapshot only when the accepted frame has a usable capture timestamp and is fresh.
+     * Range is the camera-to-tag distance in meters; the timestamp is monotonic seconds.
+     */
+    public TargetReading getTargetReading() {
+        FiducialResult currentTarget = target;
+        long now = System.nanoTime();
+        if (currentTarget == null || capture <= 0 || now < capture
+                || now - capture > TimeUnit.MILLISECONDS.toNanos(MAX_FRAME_AGE_MS)) {
+            return new TargetReading(false, -1, Double.NaN, Double.NaN,
+                    Double.NaN, Double.NaN);
+        }
+
+        double rangeMeters = distanceMeters(currentTarget);
+        if (!Double.isFinite(rangeMeters) || rangeMeters <= 0.0) {
+            return new TargetReading(false, -1, Double.NaN, Double.NaN,
+                    Double.NaN, Double.NaN);
+        }
+        return new TargetReading(true, currentTarget.getFiducialId(),
+                currentTarget.getTargetXDegrees(), currentTarget.getTargetYDegrees(),
+                rangeMeters, capture * 1e-9);
+    }
+
+    public void addTelemetry(Telemetry telemetry) {
         telemetry.addData("Limelight selected", pipelineLabel(selectedPipeline));
         int active = runningPipeline;
         telemetry.addData("Limelight running", active < 0 ? "Unavailable" : pipelineLabel(active));
@@ -244,9 +289,10 @@ final class LimelightVision {
         }
     }
 
-    void stop() {
+    public void stop() {
         if (statusPoller != null) {
             statusPoller.shutdownNow();
+            statusPoller = null;
         }
         if (camera != null) {
             camera.stop();

@@ -10,7 +10,7 @@ import com.acmerobotics.dashboard.config.Config;
  * This helper never extrapolates beyond measured distances.
  */
 @Config
-public final class ShotCalibration {
+public final class TestShotCalibration {
     /** Measured camera-to-tag ranges, in meters. Keep every array index aligned. */
     public static double[] DISTANCE_METERS = {1.8};
 
@@ -32,7 +32,7 @@ public final class ShotCalibration {
     /** Allow the single-point baseline only close to its measured range; tune from test data. */
     public static double SINGLE_POINT_TOLERANCE_METERS = 0.10;
 
-    private ShotCalibration() {
+    private TestShotCalibration() {
         // Utility class: all values are provided by the Dashboard Config tab or source.
     }
 

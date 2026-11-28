@@ -2,11 +2,12 @@ package org.firstinspires.ftc.teamcode.opmode;
 
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.DcMotorSimple;
 
 import static org.firstinspires.ftc.teamcode.opmode.TrackingConfig.*;
 
 /** Unwrapped mechanical positions. Only the REV motor controller closes the position loop. */
-final class TurretTracking {
+public final class TurretTracking {
     enum Mode { HYBRID, ODOMETRY_ONLY, VISION_ONLY, NO_TARGET, UNWINDING, MANUAL, DISABLED, UNREFERENCED, FAULT }
 
     static final class Reference {
@@ -23,6 +24,8 @@ final class TurretTracking {
         }
     }
 
+    private static final double MAX_TEST_POWER_FRACTION = 0.20;
+
     private final DcMotorEx motor;
     private final int sign = ENCODER_CCW_SIGN;
     private final double ratio = TURRET_GEAR_RATIO;
@@ -30,7 +33,10 @@ final class TurretTracking {
     private final double min = SAFE_MIN_DEG, max = SAFE_MAX_DEG;
     private final boolean travelVerified = SAFE_TRAVEL_VERIFIED;
     private final int lowTicks, highTicks;
+    private final int testZero;
     private int zero, ticks, sentTicks;
+    private int testTargetTicks;
+    private boolean testTargetSet;
     private double sentPower;
     boolean referenced, enabled = true, ready;
     Mode mode = Mode.UNREFERENCED;
@@ -41,11 +47,16 @@ final class TurretTracking {
     private int pendingDirection, progressDirection, progressTicks;
     private double destination, holdAngle = Double.NaN;
 
-    TurretTracking(DcMotorEx motor) {
+    public TurretTracking(DcMotorEx motor) {
         this.motor = motor;
         lowTicks = (int)Math.ceil(Math.min(min * sign, max * sign) * ticksPerDegree);
         highTicks = (int)Math.floor(Math.max(min * sign, max * sign) * ticksPerDegree);
-        if (motor == null) { fail("Turret motor missing"); return; }
+        if (motor == null) {
+            testZero = 0;
+            fail("Turret motor missing");
+            return;
+        }
+        testZero = motor.getCurrentPosition();
         motor.setPower(0);
         motor.setDirection(DcMotor.Direction.FORWARD);
         motor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
@@ -92,6 +103,77 @@ final class TurretTracking {
     int ticksAt(double deg) {
         long relative = Math.round(deg * sign * ticksPerDegree);
         return zero + (int)Math.max(lowTicks, Math.min(highTicks, relative));
+    }
+
+    /**
+     * Commands a bounded encoder-relative test angle using the verified safe-travel config.
+     * Test output is capped at 20% power (and the normal tracking power limit).
+     */
+    public boolean commandTestAngle(double angleDegrees, double powerFraction) {
+        if (motor == null || !fault.isEmpty() || !safeTestConfiguration()
+                || !Double.isFinite(angleDegrees) || angleDegrees < min || angleDegrees > max
+                || !Double.isFinite(powerFraction) || powerFraction <= 0.0
+                || powerFraction > Math.min(MAX_TEST_POWER_FRACTION, TRACK_POWER)) {
+            stop();
+            return false;
+        }
+
+        long currentRelativeTicks = ((long)motor.getCurrentPosition() - testZero) * sign;
+        if (currentRelativeTicks < lowTicks || currentRelativeTicks > highTicks) {
+            stop();
+            return false;
+        }
+        long relativeTarget = Math.round(angleDegrees * sign * ticksPerDegree);
+        if (relativeTarget < lowTicks || relativeTarget > highTicks
+                || (long)testZero + relativeTarget < Integer.MIN_VALUE
+                || (long)testZero + relativeTarget > Integer.MAX_VALUE) {
+            stop();
+            return false;
+        }
+
+        testTargetTicks = testZero + (int)relativeTarget;
+        try {
+            motor.setTargetPosition(testTargetTicks);
+            motor.setTargetPositionTolerance(1);
+            motor.setMode(DcMotor.RunMode.RUN_TO_POSITION);
+            positionMode = true;
+            motor.setPower(powerFraction);
+            sentPower = powerFraction;
+            testTargetSet = true;
+            return true;
+        } catch (RuntimeException ex) {
+            fail("Turret test command failed");
+            return false;
+        }
+    }
+
+    /** Returns true when the motor is settled within the requested tolerance of the test target. */
+    public boolean isAtTestTarget(double toleranceDegrees) {
+        if (motor == null || !testTargetSet || !Double.isFinite(toleranceDegrees)
+                || toleranceDegrees < 0.0 || toleranceDegrees > 10.0) {
+            return false;
+        }
+        double toleranceTicks = Math.max(1.0, toleranceDegrees * ticksPerDegree);
+        return Math.abs((long)testTargetTicks - motor.getCurrentPosition()) <= toleranceTicks
+                && Math.abs(motor.getVelocity()) <= 5.0;
+    }
+
+    /** Returns the current encoder angle relative to this instance's INIT reading. */
+    public double getTestAngleDegrees() {
+        if (motor == null || !Double.isFinite(ticksPerDegree) || ticksPerDegree <= 0.0) {
+            return Double.NaN;
+        }
+        return ((long)motor.getCurrentPosition() - testZero) * sign / ticksPerDegree;
+    }
+
+    private boolean safeTestConfiguration() {
+        return travelVerified && SAFE_TRAVEL_VERIFIED && min == SAFE_MIN_DEG && max == SAFE_MAX_DEG
+                && sign == ENCODER_CCW_SIGN && ratio == TURRET_GEAR_RATIO && Math.abs(sign) == 1
+                && Double.isFinite(ticksPerDegree) && ticksPerDegree > 0 && ticksPerDegree < 10000
+                && min >= -180 && min < 0 && max > 0 && max <= 180 && highTicks > lowTicks
+                && TRACK_POWER > 0 && TRACK_POWER <= 1
+                && (long)testZero + lowTicks >= Integer.MIN_VALUE
+                && (long)testZero + highTicks <= Integer.MAX_VALUE;
     }
 
     void update(long now, double primary, double requested, boolean odometry, boolean hybrid, double manual) {
@@ -214,7 +296,7 @@ final class TurretTracking {
         stop();
     }
 
-    void stop() {
+    public void stop() {
         if (motor != null && sentPower != 0) {
             try {
                 motor.setPower(0);
