@@ -8,6 +8,7 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 import org.firstinspires.ftc.teamcode.PIDConstants;
 import org.firstinspires.ftc.teamcode.opmode.InitOpMode;
 import org.firstinspires.ftc.teamcode.opmode.LimelightVision;
+import org.firstinspires.ftc.teamcode.opmode.TrackingConfig;
 import org.firstinspires.ftc.teamcode.opmode.TurretTracking;
 
 /**
@@ -49,7 +50,17 @@ public class TestABMoveShooting extends InitOpMode {
     /** Turret encoder position must be within this many degrees before feeding. */
     public static double TURRET_READY_TOLERANCE_DEGREES = 2.0;
 
+    /** The TeleOp search moves the turret in bounded 5-degree steps. */
+    private static final double VISION_SEARCH_STEP_DEGREES = 5.0;
+
     private TurretTracking testTurret;
+    private double visionSearchTargetDegrees = Double.NaN;
+    private double visionSearchDirection = 1.0;
+
+    /** Subclasses may opt into a bounded search when no fresh AprilTag is visible. */
+    protected boolean searchWhenTargetMissing() {
+        return false;
+    }
 
     private static final class ShotSolution {
         final boolean valid;
@@ -118,9 +129,16 @@ public class TestABMoveShooting extends InitOpMode {
                         && shooterMotor != null;
                 boolean turretAtTarget = false;
                 boolean shooterAtSpeed = false;
+                boolean searchingForTarget = false;
                 if (shotReady) {
                     turretAtTarget = commandTurret(solution.turretDegrees);
                     shooterAtSpeed = commandShooter(solution.flywheelRpm);
+                } else if (ENABLE_ACTUATOR_TEST && shooterRequested
+                        && searchWhenTargetMissing() && !target.valid) {
+                    // Search only the turret; shooter and feeder remain stopped without a fresh tag.
+                    setFeedPower(false);
+                    stopShooter();
+                    searchingForTarget = commandVisionSearch();
                 } else {
                     stopShotMechanisms();
                 }
@@ -130,7 +148,7 @@ public class TestABMoveShooting extends InitOpMode {
                         && turretAtTarget && shooterAtSpeed;
                 setFeedPower(feeding);
                 updateTestTelemetry(pose, target, solution, shooterRequested,
-                        turretAtTarget, shooterAtSpeed, feeding);
+                        turretAtTarget, shooterAtSpeed, feeding, searchingForTarget);
                 sleep(20);
             }
         } finally {
@@ -168,6 +186,49 @@ public class TestABMoveShooting extends InitOpMode {
         return testTurret.isAtTestTarget(TURRET_READY_TOLERANCE_DEGREES);
     }
 
+    private boolean commandVisionSearch() {
+        if (testTurret == null || !TestShotCalibration.TURRET_ENCODER_SCALE_CONFIRMED
+                || !Double.isFinite(TrackingConfig.SAFE_MIN_DEG)
+                || !Double.isFinite(TrackingConfig.SAFE_MAX_DEG)
+                || TrackingConfig.SAFE_MIN_DEG >= TrackingConfig.SAFE_MAX_DEG) {
+            if (testTurret != null) testTurret.stop();
+            return false;
+        }
+
+        if (!Double.isFinite(visionSearchTargetDegrees)) {
+            double currentAngle = testTurret.getTestAngleDegrees();
+            if (!Double.isFinite(currentAngle)) {
+                testTurret.stop();
+                return false;
+            }
+            visionSearchTargetDegrees = Math.max(TrackingConfig.SAFE_MIN_DEG,
+                    Math.min(TrackingConfig.SAFE_MAX_DEG, currentAngle));
+            visionSearchDirection = 1.0;
+        }
+
+        if (testTurret.isAtTestTarget(TURRET_READY_TOLERANCE_DEGREES)) {
+            double nextAngle = visionSearchTargetDegrees
+                    + visionSearchDirection * VISION_SEARCH_STEP_DEGREES;
+            if (nextAngle > TrackingConfig.SAFE_MAX_DEG) {
+                visionSearchDirection = -1.0;
+                nextAngle = visionSearchTargetDegrees - VISION_SEARCH_STEP_DEGREES;
+            } else if (nextAngle < TrackingConfig.SAFE_MIN_DEG) {
+                visionSearchDirection = 1.0;
+                nextAngle = visionSearchTargetDegrees + VISION_SEARCH_STEP_DEGREES;
+            }
+            visionSearchTargetDegrees = Math.max(TrackingConfig.SAFE_MIN_DEG,
+                    Math.min(TrackingConfig.SAFE_MAX_DEG, nextAngle));
+        }
+        return testTurret.commandTestAngle(visionSearchTargetDegrees, TURRET_TEST_POWER);
+    }
+
+    private void stopShooter() {
+        if (shooterMotor != null) {
+            shooterMotor.setVelocity(0.0);
+            shooterMotor.setPower(0.0);
+        }
+    }
+
     private boolean commandShooter(double targetFlywheelRpm) {
         if (shooterMotor == null || !TestShotCalibration.TICKS_PER_FLYWHEEL_REV_CONFIRMED
                 || !Double.isFinite(targetFlywheelRpm) || targetFlywheelRpm <= 0.0) {
@@ -196,10 +257,7 @@ public class TestABMoveShooting extends InitOpMode {
 
     private void stopShotMechanisms() {
         setFeedPower(false);
-        if (shooterMotor != null) {
-            shooterMotor.setVelocity(0.0);
-            shooterMotor.setPower(0.0);
-        }
+        stopShooter();
         if (testTurret != null) {
             testTurret.stop();
         }
@@ -207,12 +265,16 @@ public class TestABMoveShooting extends InitOpMode {
 
     private void updateTestTelemetry(Pose2d robotPose, LimelightVision.TargetReading target,
                                      ShotSolution solution, boolean shooterRequested,
-                                     boolean turretAtTarget, boolean shooterAtSpeed, boolean feeding) {
+                                     boolean turretAtTarget, boolean shooterAtSpeed, boolean feeding,
+                                     boolean searchingForTarget) {
         telemetry.clearAll();
         telemetry.addLine("CHASSIS DRIVE DISABLED — test shot outputs are gated");
         telemetry.addData("Actuator test enabled", ENABLE_ACTUATOR_TEST);
         telemetry.addData("Shot requested", shooterRequested);
         telemetry.addData("Feed", feeding ? "FEEDING" : "Stopped (hold G2 right bumper when ready)");
+        telemetry.addData("Vision search", searchingForTarget ? "Scanning in 5-degree steps"
+                : searchWhenTargetMissing() && shooterRequested && !target.valid
+                ? "Unavailable — verify turret calibration and safe travel" : "Inactive");
         vision.addTelemetry(telemetry);
         telemetry.addData("Pose source", "GoBilda Pinpoint via Road Runner");
         telemetry.addData("Configured start x / y", "%.1f / %.1f in",
