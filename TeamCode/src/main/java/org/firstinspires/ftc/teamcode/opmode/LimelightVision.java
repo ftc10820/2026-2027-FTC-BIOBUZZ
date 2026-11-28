@@ -15,18 +15,22 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
+import static org.firstinspires.ftc.teamcode.opmode.TrackingConfig.*;
+
 final class LimelightVision {
-    private static final long MAX_FRAME_AGE_MS = 100;
 
     private final Limelight3A camera;
     private final int selectedPipeline;
     private final boolean switchAccepted;
     private ScheduledExecutorService statusPoller;
     private volatile int runningPipeline = -1;
-    private double frameTimestamp = Double.NaN;
-    private long frameFirstSeenNanos;
+    private final FrameClock clock = new FrameClock();
+    boolean newFrame;
+    boolean ambiguous;
+    long capture;
+    HiveTargeting.Observation observation;
     private String tagIds = "";
-    private FiducialResult target;
+    private FiducialResult target, detected;
 
     LimelightVision(Limelight3A camera, int selectedPipeline) {
         this.camera = camera;
@@ -34,9 +38,15 @@ final class LimelightVision {
         if (camera == null) {
             switchAccepted = false;
         } else {
-            camera.setPollRateHz(100);
-            switchAccepted = camera.pipelineSwitch(selectedPipeline);
-            camera.start();
+            boolean accepted = false;
+            try {
+                camera.setPollRateHz(100);
+                accepted = camera.pipelineSwitch(selectedPipeline);
+                camera.start();
+            } catch (RuntimeException ignored) {
+                // A disconnected camera must not prevent driver control.
+            }
+            switchAccepted = accepted;
         }
     }
 
@@ -57,73 +67,122 @@ final class LimelightVision {
         }, 0, 250, TimeUnit.MILLISECONDS);
     }
 
-    void update() {
+    /** SDK 12 ts is camera uptime in ms. The SDK stamps wall time before parsing, after HTTP. */
+    static final class FrameClock {
+        private double last = Double.NaN, minOffset;
+        private long lastArrival;
+        long capture(double ts, long ageMs, double cl, double tl, long now) {
+            if (!(ts > 0 && Double.isFinite(ts)) || ageMs < 0 || ageMs > MAX_FRAME_AGE_MS
+                    || ts == last) return 0;
+            long receipt = now - ageMs * 1_000_000L;
+            double offset = receipt - ts * 1e6;
+            if (!Double.isFinite(last) || ts < last || receipt - lastArrival > 1_000_000_000L) {
+                last = ts;
+                lastArrival = receipt;
+                minOffset = offset;
+                return 0; // Need advancing camera time before using a new clock epoch.
+            }
+            last = ts;
+            lastArrival = receipt;
+            minOffset = Math.min(offset, minOffset);
+            if (!(cl >= 0 && tl > 0 && TRANSPORT_DELAY_MS >= 0)) return 0;
+            long t = (long)(ts * 1e6 + minOffset - (cl + tl + TRANSPORT_DELAY_MS) * 1e6);
+            return t > 0 && t <= now && (now - t) * 1e-6 <= MAX_FRAME_AGE_MS ? t : 0;
+        }
+    }
+
+    void update() { update(null, System.nanoTime()); }
+
+    void update(HiveSide wanted, long now) {
+        newFrame = ambiguous = false;
         LLResult result = camera == null ? null : camera.getLatestResult();
-        if (result == null || !result.isValid() || result.getPipelineIndex() != selectedPipeline
-                || result.getStaleness() > MAX_FRAME_AGE_MS
-                || !Double.isFinite(result.getTimestamp())) {
+        if (result != null && result.getTimestamp() > 0 && statusPoller == null)
+            runningPipeline = result.getPipelineIndex();
+        if (result == null || result.getPipelineIndex() != selectedPipeline) {
             clearTarget();
             return;
         }
-
-        // A successful HTTP poll can return a repeat of the same camera frame.
-        long now = System.nanoTime();
-        double timestamp = result.getTimestamp();
-        if (timestamp == frameTimestamp) {
-            if (now - frameFirstSeenNanos > TimeUnit.MILLISECONDS.toNanos(MAX_FRAME_AGE_MS)) {
+        double ts = result.getTimestamp();
+        long age = result.getStaleness();
+        if (age < 0 || age > MAX_FRAME_AGE_MS || !Double.isFinite(ts)) {
+            clearTarget();
+            return;
+        }
+        if (ts == clock.last) {
+            if (!result.isValid() || capture == 0 || (now - capture) * 1e-6 > MAX_FRAME_AGE_MS
+                    || (wanted != null && target != null && sideOf(alliance(), target.getFiducialId()) != wanted)) {
                 clearTarget();
             }
             return;
         }
-        frameTimestamp = timestamp;
-        frameFirstSeenNanos = now;
         clearTarget();
-
+        capture = clock.capture(ts, age, result.getCaptureLatency(), result.getTargetingLatency(), now);
+        newFrame = true;
+        if (!result.isValid()) return;
         List<FiducialResult> tags = result.getFiducialResults();
-        if (tags == null) {
-            return;
-        }
+        if (tags == null) return;
         StringBuilder ids = new StringBuilder();
+        boolean eligible = false;
         for (FiducialResult tag : tags) {
-            if (tag == null || !acceptsTag(tag.getFiducialId())) {
+            if (tag == null) continue;
+            int id = tag.getFiducialId();
+            HiveSide side = sideOf(alliance(), id);
+            if (selectedPipeline != InitOpMode.PIPE_ANY_HIVE && (side == null || (wanted != null && wanted != side))) continue;
+            if (ids.length() != 0) ids.append(", ");
+            ids.append(id);
+            if (!Double.isFinite(tag.getTargetXDegrees()) || Math.abs(tag.getTargetXDegrees()) > 90
+                    || !Double.isFinite(tag.getTargetYDegrees()) || !(tag.getTargetArea() > 0)) continue;
+            eligible = true;
+            if (detected == null || detected.getTargetArea() < tag.getTargetArea()) detected = tag;
+            if (selectedPipeline == InitOpMode.PIPE_ANY_HIVE) {
+                if (target == null || tag.getTargetArea() > target.getTargetArea()) target = tag;
                 continue;
             }
-            if (ids.length() > 0) {
-                ids.append(", ");
-            }
-            ids.append(tag.getFiducialId());
-            double tx = tag.getTargetXDegrees();
-            if (Double.isFinite(tx) && Math.abs(tx) <= 90.0
-                    && Double.isFinite(tag.getTargetYDegrees())
-                    && (target == null || tag.getTargetArea() > target.getTargetArea())) {
+            if (capture == 0 || (target != null && target.getTargetArea() >= tag.getTargetArea())) continue;
+            Pose3D tagInCam = tag.getTargetPoseCameraSpace(), camInTag = tag.getCameraPoseTargetSpace();
+            if (tagInCam == null || camInTag == null) continue;
+            Position p = tagInCam.getPosition().toUnit(DistanceUnit.INCH);
+            Position q = camInTag.getPosition().toUnit(DistanceUnit.INCH);
+            HiveTargeting.Observation obs = HiveTargeting.observe(alliance(), id, p.x, p.y, p.z, q.x, q.y, q.z);
+            if (obs != null) {
                 target = tag;
+                observation = obs;
             }
         }
+        if (observation == null && eligible && capture > 0 && selectedPipeline != InitOpMode.PIPE_ANY_HIVE) {
+            selectPair(tags, wanted);
+        }
         tagIds = ids.toString();
+        ambiguous = capture > 0 && eligible && observation == null;
+    }
+
+    private void selectPair(List<FiducialResult> tags, HiveSide wanted) {
+        int bestSpan = 0;
+        for (FiducialResult low : tags) {
+            if (low == null || !(low.getTargetArea() > 0)) continue;
+            int id = low.getFiducialId();
+            HiveSide side = sideOf(alliance(), id);
+            if (side == null || (wanted != null && wanted != side)) continue;
+            for (FiducialResult high : tags) {
+                if (high == null || !(high.getTargetArea() > 0)) continue;
+                int other = high.getFiducialId(), span = other - id;
+                if (span <= bestSpan || sideOf(alliance(), other) != side) continue;
+                HiveTargeting.Observation o = HiveTargeting.observePair(alliance(), id,
+                        low.getTargetXDegreesNoCrosshair(), low.getTargetYDegreesNoCrosshair(), other,
+                        high.getTargetXDegreesNoCrosshair(), high.getTargetYDegreesNoCrosshair());
+                if (o != null) { target = low; observation = o; bestSpan = span; }
+            }
+        }
+    }
+
+    private Alliance alliance() {
+        return selectedPipeline == InitOpMode.PIPE_RED_HIVE ? Alliance.RED : Alliance.BLUE;
     }
 
     private void clearTarget() {
-        target = null;
+        target = detected = null;
+        observation = null;
         tagIds = "";
-    }
-
-    private boolean acceptsTag(int id) {
-        switch (selectedPipeline) {
-            case InitOpMode.PIPE_RED_HIVE:
-                return id >= 30 && id <= 37;
-            case InitOpMode.PIPE_BLUE_HIVE:
-                return id >= 38 && id <= 45;
-            default:
-                return true;
-        }
-    }
-
-    double getTargetTx() {
-        return target == null ? Double.NaN : target.getTargetXDegrees();
-    }
-
-    double getFrameTimestamp() {
-        return frameTimestamp;
     }
 
     void addTelemetry(Telemetry telemetry) {
@@ -140,11 +199,17 @@ final class LimelightVision {
         telemetry.addData("April Tags Detected", tagIds.isEmpty()
                 ? "No april tags detected" : "April tags detected");
         telemetry.addData("Tag IDs", tagIds.isEmpty() ? "None" : tagIds);
-        if (target != null) {
-            telemetry.addData("Aim tag", target.getFiducialId());
-            telemetry.addData("tx", "%.1f deg", target.getTargetXDegrees());
-            telemetry.addData("ty", "%.1f deg", target.getTargetYDegrees());
-            double meters = distanceMeters(target);
+        if (selectedPipeline != InitOpMode.PIPE_ANY_HIVE) {
+            String quality = observation == null ? "No aligned cell measurement"
+                    : observation.tip > 0 ? "Cell up" : "Cell down";
+            telemetry.addData("Cell measurement", CAMERA_HEIGHT_IN > 0 ? quality : "Set camera height");
+        }
+        FiducialResult shown = target != null ? target : detected;
+        if (shown != null) {
+            telemetry.addData("Observed tag", shown.getFiducialId());
+            telemetry.addData("tx", "%.1f deg", shown.getTargetXDegrees());
+            telemetry.addData("ty", "%.1f deg", shown.getTargetYDegrees());
+            double meters = distanceMeters(shown);
             if (Double.isFinite(meters) && meters > 0.0) {
                 telemetry.addData("Distance", "%.2f m", meters);
             } else {

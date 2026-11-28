@@ -2,14 +2,13 @@ package org.firstinspires.ftc.teamcode.opmode.auto;
 
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 
-import org.firstinspires.ftc.teamcode.opmode.InitOpMode;
+import org.firstinspires.ftc.teamcode.opmode.MatchOpMode;
+import org.firstinspires.ftc.teamcode.opmode.TrackingConfig;
 
-@Autonomous(name = "Auto Blue Garden", group = "Auto")
-public class AutoBlueGarden extends InitOpMode {
+@Autonomous(name = "Auto Blue Garden", group = "Auto", preselectTeleOp = "TeleOp Blue Garden")
+public class AutoBlueGarden extends MatchOpMode {
     @Override
     public void runOpMode() {
-        telemetry.addLine("No autonomous actions configured");
-        telemetry.update();
-        waitForStart();
+        runPoseAuto(TrackingConfig.Alliance.BLUE, TrackingConfig.StartingSide.GARDEN);
     }
 }

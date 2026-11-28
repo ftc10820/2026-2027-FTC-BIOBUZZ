@@ -36,15 +36,18 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 
 // Drive loop copied from the FTC SDK sample BasicOmniOpMode_Linear.
 // Uses our shared hardware initialization and adds intake, shooter, transfer, and flower ramp controls.
-@TeleOp(name="TeleOp Blue", group="FTC10820")
-public class TeleOpBlue extends InitOpMode {
+public class TeleOpBlue extends MatchOpMode {
+    protected TrackingConfig.StartingSide startingSide() {
+        return TrackingConfig.StartingSide.GARDEN;
+    }
+
     @Override
     public void runOpMode() {
-        initializeTurretTeleOp(PIPE_BLUE_HIVE);
         try {
+            initializeMatch(TrackingConfig.Alliance.BLUE, startingSide(), false);
             runDriverControls();
         } finally {
-            stopTurretTeleOp();
+            finishMatch();
         }
     }
 
@@ -52,7 +55,6 @@ public class TeleOpBlue extends InitOpMode {
         if (shooterMotor != null) {
             shooterMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         }
-        updateShooterTelemetry(false, SHOOTER_START_RPM);
 
         boolean shooterRunning = false;
         double shooterRpm = SHOOTER_START_RPM;
@@ -71,8 +73,6 @@ public class TeleOpBlue extends InitOpMode {
 
         while (opModeIsActive()) {
             try {
-                double max;
-
                 // POV Mode uses left joystick to go forward & strafe, and right joystick to rotate.
                 double axial = -gamepad1.left_stick_y;  // Note: pushing stick forward gives negative value
                 // Road Runner uses positive left strafe and counterclockwise rotation.
@@ -157,6 +157,7 @@ public class TeleOpBlue extends InitOpMode {
     }
 
     private void updateShooterTelemetry(boolean shooterRunning, double shooterRpm) {
+        if (!telemetryDue()) return;
         telemetry.clearAll();
         telemetry.addData("Shooter / transfer", shooterRunning ? "On" : "Off");
         telemetry.addData("Shooter target speed", "%.0f RPM", shooterRpm);

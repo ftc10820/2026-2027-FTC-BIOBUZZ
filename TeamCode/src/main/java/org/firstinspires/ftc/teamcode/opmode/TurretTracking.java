@@ -3,181 +3,231 @@ package org.firstinspires.ftc.teamcode.opmode;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 
-import org.firstinspires.ftc.robotcore.external.Telemetry;
+import static org.firstinspires.ftc.teamcode.opmode.TrackingConfig.*;
 
+/** Unwrapped mechanical positions. Only the REV motor controller closes the position loop. */
 final class TurretTracking {
-    private static final double TICKS_PER_DEGREE = 384.5 * 2.75 / 360.0;
-    private static final double LIMIT_DEGREES = 180.0;
-    private static final int LIMIT_TICKS = (int) (LIMIT_DEGREES * TICKS_PER_DEGREE);
-    private static final int TARGET_TOLERANCE_TICKS = 2;
-    private static final double STOPPED_SPEED_TICKS_PER_SECOND = 5.0;
-    private static final double START_TRACKING_DEGREES = 2.0;
-    private static final double STOP_TRACKING_DEGREES = 1.0;
-    private static final double SLOWDOWN_DEGREES = 25.0;
-    private static final double LIMIT_SLOWDOWN_DEGREES = 45.0;
-    private static final double REWIND_EDGE_DEGREES = 6.0;
-    private static final double REACQUIRE_CLEARANCE_DEGREES = 30.0;
-    private static final double INITIAL_SPEED_FRACTION = 0.15;
-    private static final double SPEED_RAMP_PER_SECOND = 3.0;
-    private static final double MAX_SPEED_FRACTION = 1.0;
-    private static final long REWIND_TIMEOUT_NANOS = 6_000_000_000L;
+    enum Mode { HYBRID, ODOMETRY_ONLY, VISION_ONLY, NO_TARGET, UNWINDING, MANUAL, DISABLED, UNREFERENCED, FAULT }
 
-    // Positive encoder movement must turn the turret right. Verify this on the robot.
-    private static final DcMotor.Direction MOTOR_DIRECTION = DcMotor.Direction.FORWARD;
+    static final class Reference {
+        final int zero, lastTicks, port, sign;
+        final Object controller;
+        final double ratio;
+        Reference(TurretTracking t) {
+            zero = t.zero;
+            lastTicks = t.ticks;
+            port = t.motor.getPortNumber();
+            controller = t.motor.getController();
+            ratio = t.ratio;
+            sign = t.sign;
+        }
+    }
+
     private final DcMotorEx motor;
-    private final int forwardTicks;
-    private double lastFrameTimestamp = Double.NaN;
-    private double speedFraction;
-    private long lastSpeedUpdateNanos;
-    private int lastDirection;
-    private long rewindStartedNanos;
-    private int rewindStartTicks;
-    // Turret positions in ticks relative to the encoder reading captured at INIT.
-    private int targetTicks;
-    private boolean rewinding;
-    private boolean moving;
-    private boolean rewindOnTagLoss;
-    private boolean brakingAtLimit;
+    private final int sign = ENCODER_CCW_SIGN;
+    private final double ratio = TURRET_GEAR_RATIO;
+    final double ticksPerDegree = MOTOR_TICKS_PER_REV * ratio / 360.0;
+    private final double min = SAFE_MIN_DEG, max = SAFE_MAX_DEG;
+    private final boolean travelVerified = SAFE_TRAVEL_VERIFIED;
+    private final int lowTicks, highTicks;
+    private int zero, ticks, sentTicks;
+    private double sentPower;
+    boolean referenced, enabled = true, ready;
+    Mode mode = Mode.UNREFERENCED;
+    String fault = "";
+    double actual = Double.NaN, command = Double.NaN, error = Double.NaN;
+    private boolean positionMode;
+    private long lastLoop, pendingSince, unwindSince, progressAt;
+    private int pendingDirection, progressDirection, progressTicks;
+    private double destination, holdAngle = Double.NaN;
 
     TurretTracking(DcMotorEx motor) {
         this.motor = motor;
-        motor.setDirection(MOTOR_DIRECTION);
+        lowTicks = (int)Math.ceil(Math.min(min * sign, max * sign) * ticksPerDegree);
+        highTicks = (int)Math.floor(Math.max(min * sign, max * sign) * ticksPerDegree);
+        if (motor == null) { fail("Turret motor missing"); return; }
+        motor.setPower(0);
+        motor.setDirection(DcMotor.Direction.FORWARD);
         motor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        forwardTicks = motor.getCurrentPosition();
-        motor.setTargetPositionTolerance(TARGET_TOLERANCE_TICKS);
-        motor.setTargetPosition(forwardTicks);
-        motor.setMode(DcMotor.RunMode.RUN_TO_POSITION);
-        motor.setPower(0.0);
+        sample();
     }
 
-    void update(double tx, double frameTimestamp) {
-        int currentTicks = motor.getCurrentPosition() - forwardTicks;
-        if (lastDirection != 0 && lastDirection * currentTicks >= LIMIT_TICKS) {
-            // Cut outward drive as soon as the encoder reaches either end of travel.
-            brakeMotor();
-            brakingAtLimit = true;
+    int sample() {
+        if (motor != null) ticks = motor.getCurrentPosition();
+        actual = referenced ? angleAt(ticks) : Double.NaN;
+        return ticks;
+    }
+
+    void confirmCentered() {
+        if (motor == null) return;
+        stop();
+        zero = ticks;
+        referenced = true;
+        actual = 0;
+        fault = "";
+        positionMode = false;
+    }
+
+    Reference checkpoint() { return referenced && fault.isEmpty() ? new Reference(this) : null; }
+
+    boolean restore(Reference r) {
+        if (motor == null || r == null || r.controller != motor.getController() || r.port != motor.getPortNumber()
+                || r.ratio != ratio || r.sign != sign || Math.abs((long)ticks - r.lastTicks) > 2) return false;
+        zero = r.zero;
+        referenced = true;
+        actual = angleAt(ticks);
+        return true;
+    }
+
+    boolean safeConfiguration() {
+        return travelVerified && SAFE_TRAVEL_VERIFIED && min == SAFE_MIN_DEG && max == SAFE_MAX_DEG
+                && sign == ENCODER_CCW_SIGN && ratio == TURRET_GEAR_RATIO && Math.abs(sign) == 1
+                && Double.isFinite(ticksPerDegree) && ticksPerDegree > 0 && ticksPerDegree < 10000
+                && min >= -180 && min < 0 && max > 0 && max <= 180 && highTicks > lowTicks
+                && (long)zero + lowTicks >= Integer.MIN_VALUE && (long)zero + highTicks <= Integer.MAX_VALUE;
+    }
+
+    double angleAt(int absolute) { return ((long)absolute - zero) * sign / ticksPerDegree; }
+
+    int ticksAt(double deg) {
+        long relative = Math.round(deg * sign * ticksPerDegree);
+        return zero + (int)Math.max(lowTicks, Math.min(highTicks, relative));
+    }
+
+    void update(long now, double primary, double requested, boolean odometry, boolean hybrid, double manual) {
+        double dt = lastLoop == 0 ? 0 : Math.min(0.050, (now - lastLoop) * 1e-9);
+        lastLoop = now;
+        ready = false;
+        error = Double.NaN;
+        if (!fault.isEmpty() || !referenced || !enabled || !safeConfiguration()) {
+            stop();
+            mode = !fault.isEmpty() ? Mode.FAULT : !referenced ? Mode.UNREFERENCED : Mode.DISABLED;
             return;
         }
-        if (brakingAtLimit) {
-            // Let the turret come to rest before tracking or rewind can command it inward.
-            if (!(Math.abs(motor.getVelocity()) <= STOPPED_SPEED_TICKS_PER_SECOND)) {
+        if ((long)ticks - zero < lowTicks || (long)ticks - zero > highTicks) {
+            fail("Encoder outside safe travel");
+            return;
+        }
+        if (!(TRACK_POWER > 0 && TRACK_POWER <= 1 && UNWIND_POWER > 0 && UNWIND_POWER <= 1
+                && AIM_TOLERANCE_DEG > 0 && AIM_TOLERANCE_DEG <= 10 && STALL_MS > 0 && UNWIND_TIMEOUT_MS > 0)) {
+            fail("Invalid motor settings");
+            return;
+        }
+        if (Math.abs(manual) > 0.1) {
+            if (mode != Mode.MANUAL) holdAngle = actual;
+            unwindSince = 0;
+            pendingDirection = 0;
+            mode = Mode.MANUAL;
+            holdAngle = Math.max(min, Math.min(max, holdAngle + manual * Math.min(90, Math.max(0, MANUAL_DEG_PER_SEC)) * dt));
+            driveTo(holdAngle, TRACK_POWER, now);
+            return;
+        }
+        if (unwindSince != 0) {
+            error = destination - actual;
+            if (Math.abs(destination - actual) > AIM_TOLERANCE_DEG) {
+                if ((now - unwindSince) * 1e-6 >= UNWIND_TIMEOUT_MS) fail("Unwind timed out");
+                else driveTo(destination, UNWIND_POWER, now);
                 return;
             }
-            brakingAtLimit = false;
+            unwindSince = 0; // Reevaluate this loop's latest primary target.
+            pendingDirection = 0;
+        }
+        if (!Double.isFinite(requested) || !Double.isFinite(primary)) {
+            if (mode != Mode.NO_TARGET || !Double.isFinite(holdAngle)) holdAngle = actual;
+            mode = Mode.NO_TARGET;
+            pendingDirection = 0;
+            driveTo(holdAngle, TRACK_POWER, now);
+            return;
         }
 
-        double currentDegrees = currentTicks / TICKS_PER_DEGREE;
-        long now = System.nanoTime();
-        boolean tagSeen = Double.isFinite(tx) && Double.isFinite(frameTimestamp);
-        boolean newFrame = tagSeen && frameTimestamp != lastFrameTimestamp;
-        if (newFrame) {
-            lastFrameTimestamp = frameTimestamp;
-        }
-
-        // The camera turns with the turret, and its reported tx is positive to the right.
-        double heading = currentDegrees + tx;
-        if (rewinding) {
-            // Let the original view clear before using a new tag to interrupt the sweep.
-            boolean clearedOriginalView = Math.abs(currentTicks - rewindStartTicks)
-                    >= REACQUIRE_CLEARANCE_DEGREES * TICKS_PER_DEGREE;
-            if (newFrame && clearedOriginalView && Math.abs(heading) <= LIMIT_DEGREES) {
-                rewinding = false;
-            } else {
-                if (Math.abs(currentTicks - targetTicks) <= TARGET_TOLERANCE_TICKS
-                        || now - rewindStartedNanos >= REWIND_TIMEOUT_NANOS) {
-                    stop();
-                } else {
-                    updateMotorSpeed(currentTicks, now);
+        mode = odometry ? (hybrid ? Mode.HYBRID : Mode.ODOMETRY_ONLY) : Mode.VISION_ONLY;
+        double base = wrap(primary);
+        if (base < min && base + 360 <= max) base += 360;
+        else if (base > max && base - 360 >= min) base -= 360;
+        boolean reachable = base >= min && base <= max;
+        double solution;
+        if (!reachable) {
+            // Stay on the approached flank throughout the rear gap, including across atan2's seam.
+            if (!Double.isFinite(holdAngle) || (holdAngle != min && holdAngle != max)) {
+                holdAngle = Math.abs(actual) < 1 ? (base < 0 ? min : max) : (actual < 0 ? min : max);
+            }
+            solution = holdAngle;
+            pendingDirection = 0;
+        } else {
+            // Keep the correction on the branch selected by odometry.
+            solution = base + wrap(requested - primary);
+            reachable = solution >= min && solution <= max;
+            holdAngle = Double.NaN;
+            if (Math.abs(base - actual) > 180) {
+                int direction = base < actual ? -1 : 1;
+                if (pendingDirection != direction) { pendingDirection = direction; pendingSince = now; }
+                // Require a sustained request just across the boundary. Deeper crossings latch immediately.
+                boolean atEdge = Math.min(base - min, max - base) <= Math.max(0, WRAP_HYSTERESIS_DEG);
+                if (atEdge && (now - pendingSince) * 1e-6 < Math.max(0, WRAP_SETTLE_MS)) {
+                    driveTo(actual, TRACK_POWER, now);
+                    return;
                 }
+                destination = base;
+                unwindSince = now;
+                mode = Mode.UNWINDING;
+                error = destination - actual;
+                driveTo(destination, UNWIND_POWER, now);
                 return;
             }
+            pendingDirection = 0;
         }
+        error = (reachable ? solution : wrap(requested)) - actual;
+        ready = reachable && Math.abs(error) <= AIM_TOLERANCE_DEG;
+        driveTo(Math.max(min, Math.min(max, solution)), TRACK_POWER, now);
+    }
 
-        if (!tagSeen) {
-            if (rewindOnTagLoss && Math.abs(currentDegrees) >= LIMIT_DEGREES - REWIND_EDGE_DEGREES) {
-                startRewind(currentTicks, Integer.signum(currentTicks), now);
-            } else if (Math.abs(currentTicks) > LIMIT_TICKS) {
-                // Recover inward if the mechanism has coasted past the encoder limit.
-                setTargetTicks(Integer.signum(currentTicks) * (LIMIT_TICKS - TARGET_TOLERANCE_TICKS));
-            } else if (moving) {
-                stop();
-            }
-        } else if (newFrame) {
-            // Check travel before the deadband so an outward error at the limit can trigger rewind.
-            if (Math.abs(heading) > LIMIT_DEGREES) {
-                startRewind(currentTicks, heading > 0.0 ? 1 : -1, now);
-            } else {
-                double deadband = moving ? STOP_TRACKING_DEGREES : START_TRACKING_DEGREES;
-                if (Math.abs(tx) <= deadband && Math.abs(currentTicks) <= LIMIT_TICKS) {
-                    if (moving) {
-                        stop();
-                    }
-                } else {
-                    setTargetTicks((int) Math.round(heading * TICKS_PER_DEGREE));
-                }
-                // A valid aim at the edge can leave the camera's view between two frames.
-                rewindOnTagLoss = Math.abs(heading) >= LIMIT_DEGREES - REWIND_EDGE_DEGREES;
-            }
+    private void driveTo(double degrees, double power, long now) {
+        if (!Double.isFinite(degrees)) { fail("Invalid turret target"); return; }
+        int target = ticksAt(degrees);
+        command = angleAt(target);
+        if (!positionMode || sentTicks != target) {
+            motor.setTargetPosition(target);
+            sentTicks = target;
         }
+        if (!positionMode) {
+            motor.setTargetPositionTolerance(1);
+            motor.setMode(DcMotor.RunMode.RUN_TO_POSITION);
+            positionMode = true;
+        }
+        if (sentPower != power) { motor.setPower(power); sentPower = power; }
 
-        if (moving) {
-            updateMotorSpeed(currentTicks, now);
+        int direction = Math.abs(command - actual) <= AIM_TOLERANCE_DEG ? 0 : Integer.compare(target, ticks);
+        if (direction == 0 || direction != progressDirection || direction * ((long)ticks - progressTicks) >= 2) {
+            progressAt = now;
+            progressTicks = ticks;
+            progressDirection = direction;
+        } else if ((now - progressAt) * 1e-6 >= STALL_MS) {
+            fail("Turret encoder stalled");
         }
     }
 
-    private void startRewind(int currentTicks, int limitSide, long now) {
-        rewindOnTagLoss = false;
-        rewinding = true;
-        rewindStartTicks = currentTicks;
-        rewindStartedNanos = now;
-        setTargetTicks(-limitSide * LIMIT_TICKS);
-    }
-
-    private void setTargetTicks(int requestedTicks) {
-        int boundedTicks = Math.max(-LIMIT_TICKS, Math.min(LIMIT_TICKS, requestedTicks));
-        if (boundedTicks != targetTicks) {
-            targetTicks = boundedTicks;
-            motor.setTargetPosition(forwardTicks + targetTicks);
-        }
-        moving = true;
-    }
-
-    private void updateMotorSpeed(int currentTicks, long now) {
-        int direction = Integer.compare(targetTicks, currentTicks);
-        double targetDistance = Math.abs(targetTicks - currentTicks) / TICKS_PER_DEGREE;
-        double limitDistance = (LIMIT_TICKS - direction * currentTicks) / TICKS_PER_DEGREE;
-        double speedLimit = Math.min(limitDistance / LIMIT_SLOWDOWN_DEGREES,
-                                     targetDistance / SLOWDOWN_DEGREES);
-        double requestedSpeed = MAX_SPEED_FRACTION * Math.max(0.0, Math.min(1.0, speedLimit));
-        double rampLimit = INITIAL_SPEED_FRACTION;
-        if (direction == lastDirection) {
-            // Limit the ramp step if the OpMode loop stalls.
-            double elapsedSeconds = Math.min(0.05, (now - lastSpeedUpdateNanos) * 1e-9);
-            rampLimit = speedFraction + SPEED_RAMP_PER_SECOND * elapsedSeconds;
-        }
-        // REV RUN_TO_POSITION uses positive power for both directions and scales it to speed.
-        speedFraction = Math.min(requestedSpeed, rampLimit);
-        motor.setPower(speedFraction);
-        lastDirection = direction;
-        lastSpeedUpdateNanos = now;
-    }
-
-    void addTelemetry(Telemetry telemetry) {
-        telemetry.addData("Turret angle", "%.1f deg", (motor.getCurrentPosition() - forwardTicks)
-                / TICKS_PER_DEGREE);
-        telemetry.addData("Turret", rewinding ? "Rewinding" : moving ? "Tracking" : "Stopped");
+    void fail(String message) {
+        fault = message;
+        mode = Mode.FAULT;
+        // A failed motor write may have reached the controller even if the SDK threw.
+        sentPower = Double.NaN;
+        stop();
     }
 
     void stop() {
-        brakeMotor();
-        rewindOnTagLoss = false;
-        brakingAtLimit = false;
-    }
-
-    private void brakeMotor() {
-        motor.setPower(0.0);
-        lastDirection = 0;
-        moving = false;
-        rewinding = false;
+        if (motor != null && sentPower != 0) {
+            try {
+                motor.setPower(0);
+                sentPower = 0;
+            } catch (RuntimeException ex) {
+                sentPower = Double.NaN; // Retry on the next loop.
+                mode = Mode.FAULT;
+                fault = "Turret shutdown unconfirmed";
+            }
+        }
+        ready = false;
+        unwindSince = 0;
+        pendingDirection = progressDirection = 0;
+        holdAngle = command = Double.NaN;
     }
 }

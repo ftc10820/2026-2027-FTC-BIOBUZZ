@@ -218,6 +218,10 @@ public final class MecanumDrive {
     }
 
     public MecanumDrive(HardwareMap hardwareMap, Pose2d pose) {
+        this(hardwareMap, pose, false);
+    }
+
+    public MecanumDrive(HardwareMap hardwareMap, Pose2d pose, boolean match) {
         LynxFirmware.throwIfModulesAreOutdated(hardwareMap);
 
         for (LynxModule module : hardwareMap.getAll(LynxModule.class)) {
@@ -250,7 +254,7 @@ public final class MecanumDrive {
 
         voltageSensor = hardwareMap.voltageSensor.iterator().next();
 
-        localizer = new PinpointLocalizer (hardwareMap, PARAMS.inPerTick, pose);
+        localizer = new PinpointLocalizer(hardwareMap, PARAMS.inPerTick, pose, match);
 
         FlightRecorder.write("MECANUM_PARAMS", PARAMS);
     }
@@ -453,17 +457,24 @@ public final class MecanumDrive {
         }
     }
 
+    public interface PoseObserver {
+        void measured(Pose2d pose, PoseVelocity2d velocity);
+    }
+    public PoseObserver poseObserver;
+
     public PoseVelocity2d updatePoseEstimate() {
+        return updatePoseEstimate(true);
+    }
+
+    public PoseVelocity2d updatePoseEstimate(boolean logTrajectory) {
         PoseVelocity2d vel = localizer.update();
-        poseHistory.add(localizer.getPose());
-
-        while (poseHistory.size() > 100) {
-            poseHistory.removeFirst();
+        Pose2d pose = localizer.getPose();
+        if (poseObserver != null) poseObserver.measured(pose, vel);
+        if (logTrajectory) {
+            poseHistory.add(pose);
+            while (poseHistory.size() > 100) poseHistory.removeFirst();
+            estimatedPoseWriter.write(new PoseMessage(pose));
         }
-
-        estimatedPoseWriter.write(new PoseMessage(localizer.getPose()));
-
-
         return vel;
     }
 

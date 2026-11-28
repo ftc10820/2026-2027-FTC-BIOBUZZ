@@ -41,7 +41,6 @@ public abstract class InitOpMode extends LinearOpMode {
     // Optional until installed and configured. Check for null before using it.
     protected DcMotorEx shooterMotor;
     protected LimelightVision vision;
-    private TurretTracking turretTracking;
 
     public void handleExpection(Exception e){
         StringWriter SW = new StringWriter();
@@ -56,11 +55,15 @@ public abstract class InitOpMode extends LinearOpMode {
     }
 
     protected void initialize(int pipeline) {
+        initialize(pipeline, new Pose2d(0, 0, 0), false);
+    }
+
+    protected void initialize(int pipeline, Pose2d initialPose, boolean match) {
         stopperServo = hardwareMap.get(Servo.class, "stopperServo");
         stopperServo.setPosition(STOPPER_CLOSED_POSITION);
 
         // Match the drive motor names used by Road Runner MecanumDrive.
-        drive = new MecanumDrive(hardwareMap, new Pose2d(0, 0, 0));
+        drive = new MecanumDrive(hardwareMap, initialPose, match);
         intakeMotor = (DcMotorEx) hardwareMap.get(DcMotorEx.class, "intakeMotor");
 
         transferMotor = (DcMotorEx) hardwareMap.get(DcMotorEx.class, "transferMotor");
@@ -68,8 +71,8 @@ public abstract class InitOpMode extends LinearOpMode {
         transferMotor.setDirection(DcMotorEx.Direction.FORWARD);
         transferMotor.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
 
-        turretMotor = hardwareMap.get(DcMotorEx.class, "turretMotor");
-        turretMotor.setPower(0.0);
+        turretMotor = hardwareMap.tryGet(DcMotorEx.class, "turretMotor");
+        if (turretMotor != null) turretMotor.setPower(0.0);
 
         // Configure Control Hub servo port 5 as "flowerRampServo".
         flowerRampServo = hardwareMap.get(Servo.class, "flowerRampServo");
@@ -94,27 +97,4 @@ public abstract class InitOpMode extends LinearOpMode {
 
     }
 
-    protected void initializeTurretTeleOp(int pipeline) {
-        initialize(pipeline);
-        turretTracking = new TurretTracking(turretMotor);
-        vision.startStatusPolling();
-    }
-
-    protected void updateTurretTracking() {
-        vision.update();
-        turretTracking.update(vision.getTargetTx(), vision.getFrameTimestamp());
-    }
-
-    protected void addTurretTelemetry() {
-        vision.addTelemetry(telemetry);
-        turretTracking.addTelemetry(telemetry);
-    }
-
-    protected void stopTurretTeleOp() {
-        try {
-            turretTracking.stop();
-        } finally {
-            vision.stop();
-        }
-    }
 }
