@@ -4,6 +4,7 @@ import com.acmerobotics.roadrunner.Pose2d;
 import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.DigitalChannel;
 // import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 import com.qualcomm.robotcore.hardware.Servo;
 
@@ -31,6 +32,7 @@ public abstract class InitOpMode extends LinearOpMode {
     protected DcMotorEx intakeMotor;
     protected DcMotorEx transferMotor;
     protected DcMotorEx turretMotor;
+    protected DigitalChannel turretLimitSwitch;
     protected Servo flowerRampServo;
     protected Servo stopperServo;
     protected Servo lightLeft;
@@ -75,6 +77,10 @@ public abstract class InitOpMode extends LinearOpMode {
 
         turretMotor = hardwareMap.get(DcMotorEx.class, "turretMotor");
         turretMotor.setPower(0.0);
+
+        // Magnetic limit switches with a digital output connect to a digital input port.
+        turretLimitSwitch = hardwareMap.get(DigitalChannel.class, "turretLimitSwitch");
+        turretLimitSwitch.setMode(DigitalChannel.Mode.INPUT);
 
         // Configure Control Hub servo port 5 as "flowerRampServo".
         flowerRampServo = hardwareMap.get(Servo.class, "flowerRampServo");
