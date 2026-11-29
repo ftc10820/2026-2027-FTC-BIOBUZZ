@@ -40,12 +40,8 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 public class TeleOpBlue extends InitOpMode {
     @Override
     public void runOpMode() {
-        initializeTurretTeleOp(PIPE_BLUE_HIVE);
-        try {
-            runDriverControls();
-        } finally {
-            stopTurretTeleOp();
-        }
+        initialize();
+        runDriverControls();
     }
 
     private void runDriverControls() {
@@ -126,6 +122,8 @@ public class TeleOpBlue extends InitOpMode {
                     stopperOpen = !stopperOpen;
                     stopperServo.setPosition(stopperOpen
                             ? STOPPER_OPEN_POSITION : STOPPER_CLOSED_POSITION);
+                    lightRight.setPosition(stopperOpen
+                            ? INDICATOR_GREEN_POSITION : INDICATOR_RED_POSITION);
                 }
                 yWasPressed = yPressed;
 
@@ -137,7 +135,6 @@ public class TeleOpBlue extends InitOpMode {
                 }
                 leftBumperWasPressed = leftBumperPressed;
 
-                updateTurretTracking();
                 updateShooterTelemetry(shooterRunning, shooterRpm);
             } catch (Exception e) {
               handleExpection(e);
@@ -169,7 +166,6 @@ public class TeleOpBlue extends InitOpMode {
         } else {
             telemetry.addData("Shooter RPM", "Unavailable");
         }
-        addTurretTelemetry();
         telemetry.update();
     }
 }

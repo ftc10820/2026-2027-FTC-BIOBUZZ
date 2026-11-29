@@ -18,10 +18,7 @@ import java.io.StringWriter;
  */
 public abstract class InitOpMode extends LinearOpMode {
 
-    protected static final int PIPE_ANY_HIVE = 0;
-    protected static final int PIPE_RED_HIVE = 1;
-    protected static final int PIPE_BLUE_HIVE = 2;
-    private static final String LIMELIGHT_NAME = "limelight";
+
 
     protected static final double STOPPER_CLOSED_POSITION = 0.0;
     protected static final double STOPPER_OPEN_POSITION = 0.2;
@@ -36,12 +33,15 @@ public abstract class InitOpMode extends LinearOpMode {
     protected DcMotorEx turretMotor;
     protected Servo flowerRampServo;
     protected Servo stopperServo;
+    protected Servo lightLeft;
+    protected Servo lightRight;
+    protected static final double INDICATOR_RED_POSITION = 0.28;
+    protected static final double INDICATOR_GREEN_POSITION = 0.50;
     public MecanumDrive drive;
 
     // Optional until installed and configured. Check for null before using it.
     protected DcMotorEx shooterMotor;
-    protected LimelightVision vision;
-    private TurretTracking turretTracking;
+
 
     public void handleExpection(Exception e){
         StringWriter SW = new StringWriter();
@@ -51,13 +51,18 @@ public abstract class InitOpMode extends LinearOpMode {
         telemetry.update();
 
     }
-    public void initialize() {
-        initialize(PIPE_ANY_HIVE);
-    }
 
-    protected void initialize(int pipeline) {
+
+    protected void initialize() {
         stopperServo = hardwareMap.get(Servo.class, "stopperServo");
         stopperServo.setPosition(STOPPER_CLOSED_POSITION);
+
+        // The goBILDA RGB Indicator Lights use standard servo PWM signals.
+        lightLeft = hardwareMap.get(Servo.class, "lightLeft");
+        lightRight = hardwareMap.get(Servo.class, "lightRight");
+        lightLeft.setPosition(0.0);
+        // The gate starts in its up position (stopper closed), so indicate red.
+        lightRight.setPosition(INDICATOR_RED_POSITION);
 
         // Match the drive motor names used by Road Runner MecanumDrive.
         drive = new MecanumDrive(hardwareMap, new Pose2d(0, 0, 0));
@@ -83,39 +88,15 @@ public abstract class InitOpMode extends LinearOpMode {
             // Incoming PIDF override disabled to preserve the working shooter settings.
             // shooterMotor.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER,new PIDFCoefficients(PIDConstants.KP,PIDConstants.KI,PIDConstants.KD,PIDConstants.KF));
             shooterMotor.setVelocity(0.0);
+        } else {
+            telemetry.addLine("Shooter motor failed to initialized");
         }
 
         // Based on the forward test; verify each name maps to the correct physical wheel.
 
-        System.out.println("Drive motors initialized");
+        //System.out.println("Drive motors initialized");
         telemetry.addLine("Drive motors initialized");
-        vision = new LimelightVision(hardwareMap.tryGet(Limelight3A.class, LIMELIGHT_NAME), pipeline);
-        vision.addTelemetry(telemetry);
         telemetry.update();
 
-    }
-
-    protected void initializeTurretTeleOp(int pipeline) {
-        initialize(pipeline);
-        turretTracking = new TurretTracking(turretMotor);
-        vision.startStatusPolling();
-    }
-
-    protected void updateTurretTracking() {
-        vision.update();
-        turretTracking.update(vision.getTargetTx(), vision.getFrameTimestamp());
-    }
-
-    protected void addTurretTelemetry() {
-        vision.addTelemetry(telemetry);
-        turretTracking.addTelemetry(telemetry);
-    }
-
-    protected void stopTurretTeleOp() {
-        try {
-            turretTracking.stop();
-        } finally {
-            vision.stop();
-        }
     }
 }

@@ -32,23 +32,15 @@ package org.firstinspires.ftc.teamcode.opmode;
 import com.acmerobotics.roadrunner.PoseVelocity2d;
 import com.acmerobotics.roadrunner.Vector2d;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
-import com.qualcomm.robotcore.hardware.DcMotor;
-
-import java.io.PrintWriter;
-import java.io.StringWriter;
 
 // Drive loop copied from the FTC SDK sample BasicOmniOpMode_Linear.
 // Uses our shared hardware initialization and adds intake, shooter, transfer, and flower ramp controls.
-@TeleOp(name="TeleOp Red", group="FTC10820")
+@TeleOp(name="Shooter Test", group="FTC10820")
 public class TeleOpRed extends InitOpMode {
     @Override
     public void runOpMode() {
-        initializeTurretTeleOp(PIPE_RED_HIVE);
-        try {
-            runDriverControls();
-        } finally {
-            stopTurretTeleOp();
-        }
+        initialize();
+        runDriverControls();
     }
 
     private void runDriverControls() {
@@ -73,9 +65,14 @@ public class TeleOpRed extends InitOpMode {
             return;
         }
 
+        int opModeCtr = 0 ;
         while (opModeIsActive()) {
             try {
                 double max;
+                opModeCtr++ ;
+                //telemetry.clearAll();
+                //telemetry.addData("Testing OpMode loop", "Counter " + opModeCtr);
+                //telemetry.update();
 
                 // POV Mode uses left joystick to go forward & strafe, and right joystick to rotate.
                 double axial = -gamepad1.left_stick_y;  // Note: pushing stick forward gives negative value
@@ -136,6 +133,8 @@ public class TeleOpRed extends InitOpMode {
                     stopperOpen = !stopperOpen;
                     stopperServo.setPosition(stopperOpen
                             ? STOPPER_OPEN_POSITION : STOPPER_CLOSED_POSITION);
+                    lightRight.setPosition(stopperOpen
+                            ? INDICATOR_GREEN_POSITION : INDICATOR_RED_POSITION);
                 }
                 yWasPressed = yPressed;
 
@@ -147,7 +146,6 @@ public class TeleOpRed extends InitOpMode {
                 }
                 leftBumperWasPressed = leftBumperPressed;
 
-                updateTurretTracking();
                 updateShooterTelemetry(shooterRunning, shooterRpm);
             } catch (Exception e) {
                handleExpection(e);
@@ -179,7 +177,6 @@ public class TeleOpRed extends InitOpMode {
         } else {
             telemetry.addData("Shooter RPM", "Unavailable");
         }
-        addTurretTelemetry();
         telemetry.update();
     }
 }
