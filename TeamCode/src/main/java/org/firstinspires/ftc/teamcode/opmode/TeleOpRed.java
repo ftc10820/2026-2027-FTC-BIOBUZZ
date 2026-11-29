@@ -35,7 +35,7 @@ import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 
 // Drive loop copied from the FTC SDK sample BasicOmniOpMode_Linear.
 // Uses our shared hardware initialization and adds intake, shooter, transfer, and flower ramp controls.
-@TeleOp(name="Shooter Test", group="FTC10820")
+@TeleOp(name="TeleOp Red", group="FTC10820")
 public class TeleOpRed extends InitOpMode {
     @Override
     public void runOpMode() {
