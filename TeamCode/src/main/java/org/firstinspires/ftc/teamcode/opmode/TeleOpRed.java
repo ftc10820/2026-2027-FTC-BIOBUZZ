@@ -60,7 +60,7 @@ public class TeleOpRed extends InitOpMode {
         boolean leftBumperWasPressed = false;
         boolean setVelocityTrigger = false;
 
-        waitForStart();
+        waitForTurretZeroAtMagnet();
         if (isStopRequested()) {
             return;
         }
@@ -170,6 +170,7 @@ public class TeleOpRed extends InitOpMode {
         telemetry.addData("Shooter selected (flywheel RPM)", "%.0f", shooterRpm);
         telemetry.addData("Shooter commanded (flywheel RPM)", "%.0f",
                 shooterRunning ? shooterRpm : 0.0);
+        telemetry.addData("Turret encoder (ticks)", turretMotor.getCurrentPosition());
         telemetry.addData("G2 shooter D-pad", "up=%s down=%s",
                 gamepad2.dpad_up, gamepad2.dpad_down);
         if (shooterMotor != null) {

@@ -33,6 +33,7 @@ public abstract class InitOpMode extends LinearOpMode {
     protected DcMotorEx transferMotor;
     protected DcMotorEx turretMotor;
     protected TouchSensor turretLimitSwitch;
+    private boolean turretZeroedAtMagnet;
     protected Servo flowerRampServo;
     protected Servo stopperServo;
     protected Servo lightLeft;
@@ -103,5 +104,41 @@ public abstract class InitOpMode extends LinearOpMode {
         telemetry.addLine("Drive motors initialized");
         telemetry.update();
 
+    }
+
+    /**
+     * Watches for the turret's magnetic home position during the OpMode init period.
+     * The turret should be positioned at the magnet before the match starts.
+     */
+    protected void waitForTurretZeroAtMagnet() {
+        while (!isStarted() && !isStopRequested()) {
+            if (!turretZeroedAtMagnet && turretLimitSwitch.isPressed()) {
+                resetTurretEncoderAtMagnet();
+            }
+
+            telemetry.addData("Turret zero", turretZeroedAtMagnet
+                    ? "Set at magnet (encoder = 0)"
+                    : "Waiting for magnet position");
+            telemetry.addData("Turret encoder (ticks)", turretMotor.getCurrentPosition());
+            telemetry.update();
+            idle();
+        }
+
+        // Catch a switch that becomes active at the same time Start is pressed.
+        if (!turretZeroedAtMagnet && !isStopRequested() && turretLimitSwitch.isPressed()) {
+            resetTurretEncoderAtMagnet();
+        }
+
+        if (!turretZeroedAtMagnet && !isStopRequested()) {
+            telemetry.addLine("Turret was not zeroed: magnet was not detected during init");
+            telemetry.update();
+        }
+    }
+
+    private void resetTurretEncoderAtMagnet() {
+        turretMotor.setPower(0.0);
+        turretMotor.setMode(DcMotorEx.RunMode.STOP_AND_RESET_ENCODER);
+        turretMotor.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
+        turretZeroedAtMagnet = true;
     }
 }
