@@ -40,15 +40,18 @@ public class TeleOpRed extends InitOpMode {
     @Override
     public void runOpMode() {
         initialize();
-        runDriverControls();
+        try {
+            initializeTurretTracking(PIPE_RED_HIVE);
+            runDriverControls();
+        } finally {
+            stopTurretTracking();
+        }
     }
 
     private void runDriverControls() {
         //if (shooterMotor != null) {
         //    shooterMotor.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
         //}
-        updateShooterTelemetry(false, SHOOTER_START_RPM);
-
         boolean shooterRunning = false;
         double shooterRpm = SHOOTER_START_RPM;
         boolean dpadUpWasPressed = false;
@@ -61,6 +64,7 @@ public class TeleOpRed extends InitOpMode {
         boolean setVelocityTrigger = false;
 
         waitForTurretZeroAtMagnet();
+        waitForStart();
         if (isStopRequested()) {
             return;
         }
@@ -146,9 +150,13 @@ public class TeleOpRed extends InitOpMode {
                 }
                 leftBumperWasPressed = leftBumperPressed;
 
-                updateShooterTelemetry(shooterRunning, shooterRpm);
+                telemetry.clearAll();
+                updateTurretTracking();
+                addShooterTelemetry(shooterRunning, shooterRpm);
+                telemetry.update();
             } catch (Exception e) {
-               handleExpection(e);
+                stopTurretMotor();
+                handleExpection(e);
             }
         }
 
@@ -164,13 +172,11 @@ public class TeleOpRed extends InitOpMode {
         }
     }
 
-    private void updateShooterTelemetry(boolean shooterRunning, double shooterRpm) {
-        telemetry.clearAll();
+    private void addShooterTelemetry(boolean shooterRunning, double shooterRpm) {
         telemetry.addData("Shooter / transfer", shooterRunning ? "On" : "Off");
         telemetry.addData("Shooter selected (flywheel RPM)", "%.0f", shooterRpm);
         telemetry.addData("Shooter commanded (flywheel RPM)", "%.0f",
                 shooterRunning ? shooterRpm : 0.0);
-        telemetry.addData("Turret encoder (ticks)", turretMotor.getCurrentPosition());
         telemetry.addData("G2 shooter D-pad", "up=%s down=%s",
                 gamepad2.dpad_up, gamepad2.dpad_down);
         if (shooterMotor != null) {
@@ -178,6 +184,5 @@ public class TeleOpRed extends InitOpMode {
         } else {
             telemetry.addData("Shooter RPM", "Unavailable");
         }
-        telemetry.update();
     }
 }

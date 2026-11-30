@@ -1,18 +1,32 @@
 package org.firstinspires.ftc.teamcode.opmode;
 
 import com.acmerobotics.roadrunner.Pose2d;
+import com.qualcomm.hardware.limelightvision.LLResult;
+import com.qualcomm.hardware.limelightvision.LLResultTypes.FiducialResult;
+import com.qualcomm.hardware.limelightvision.LLStatus;
 import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
+import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 // import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.hardware.TouchSensor;
+import com.qualcomm.robotcore.util.Range;
+import com.qualcomm.robotcore.util.ThreadPool;
 
+import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
+import org.firstinspires.ftc.robotcore.external.navigation.Position;
 import org.firstinspires.ftc.teamcode.MecanumDrive;
 // import org.firstinspires.ftc.teamcode.PIDConstants;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.util.Map;
+import java.util.NavigableMap;
+import java.util.TreeMap;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Shared hardware initialization for the robot OpModes.
@@ -29,11 +43,46 @@ public abstract class InitOpMode extends LinearOpMode {
     protected static final double SHOOTER_MIN_RPM = 250.0;
     protected static final long SHOOTER_RPM_SAMPLE_INTERVAL_NS = 1_000_000_000L;
 
+    protected static final int PIPE_ANY_HIVE = 0;
+    protected static final int PIPE_RED_HIVE = 1;
+    protected static final int PIPE_BLUE_HIVE = 2;
+    private static final int PIPELINE_UNAVAILABLE = -1;
+    private static final String LIMELIGHT_NAME = "limelight";
+    private static final long MAX_RESULT_AGE_MS = 100;
+    private static final long TURRET_ENCODER_HISTORY_MS = 500;
+
+    // Increasing turret encoder counts must move the camera to the robot's right.
+    private static final DcMotor.Direction TURRET_MOTOR_DIRECTION = DcMotor.Direction.FORWARD;
+    private static final double TURRET_GEAR_RATIO = 2.75;
+    private static final double MOTOR_OUTPUT_TICKS_PER_REV = 384.5;
+    private static final double MOTOR_OUTPUT_RPM = 435.0;
+    private static final double TURRET_TICKS_PER_DEGREE =
+            MOTOR_OUTPUT_TICKS_PER_REV * TURRET_GEAR_RATIO / 360.0;
+    private static final double TURRET_SPEED_FRACTION = 1.00;
+    private static final int TURRET_MAX_TICKS_PER_SECOND = (int) Math.floor(
+            TURRET_SPEED_FRACTION * MOTOR_OUTPUT_RPM * MOTOR_OUTPUT_TICKS_PER_REV / 60.0);
+    private static final double TURRET_DEADBAND_DEGREES = 1.0;
+    private static final double TURRET_TRAVEL_LIMIT_DEGREES = 135.0;
+    private static final int TURRET_POSITION_TOLERANCE_TICKS = 1;
+    // Leave room for the hub's position tolerance inside the travel limit in both directions.
+    private static final int TURRET_MAX_TARGET_TICKS =
+            (int) Math.floor(TURRET_TRAVEL_LIMIT_DEGREES * TURRET_TICKS_PER_DEGREE)
+                    - TURRET_POSITION_TOLERANCE_TICKS;
+
     protected DcMotorEx intakeMotor;
     protected DcMotorEx transferMotor;
     protected DcMotorEx turretMotor;
     protected TouchSensor turretLimitSwitch;
     private boolean turretZeroedAtMagnet;
+    private Limelight3A limelight;
+    private int requestedPipeline;
+    private ScheduledExecutorService limelightStatusPoller;
+    private volatile int runningLimelightPipeline = PIPELINE_UNAVAILABLE;
+    private int trackedTagId = -1;
+    private final NavigableMap<Long, Integer> turretEncoderHistory = new TreeMap<>();
+    private double lastTurretFrameTimestamp = Double.NaN;
+    private long lastTurretFrameReceivedNanos;
+    private boolean turretVelocityCommanded;
     protected Servo flowerRampServo;
     protected Servo stopperServo;
     protected Servo lightLeft;
@@ -106,6 +155,50 @@ public abstract class InitOpMode extends LinearOpMode {
 
     }
 
+    protected void initializeTurretTracking(int pipeline) {
+        requestedPipeline = pipeline;
+        turretMotor.setDirection(TURRET_MOTOR_DIRECTION);
+        turretMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+
+        limelight = hardwareMap.tryGet(Limelight3A.class, LIMELIGHT_NAME);
+        if (limelight == null) {
+            return;
+        }
+
+        limelight.setPollRateHz(100);
+        requestLimelightPipeline();
+        limelight.start();
+
+        // Check for confirmation and retry over HTTP off the driver-controls thread.
+        limelightStatusPoller = ThreadPool.newScheduledExecutor(1, "Limelight status");
+        limelightStatusPoller.scheduleWithFixedDelay(new Runnable() {
+            @Override
+            public void run() {
+                refreshLimelightPipeline();
+            }
+        }, 250, 1000, TimeUnit.MILLISECONDS);
+    }
+
+    private void refreshLimelightPipeline() {
+        LLStatus status = limelight.getStatus();
+        // The SDK returns a blank status object if the camera fails to respond.
+        int runningPipeline = status == null || status.getPipelineType().isEmpty()
+                ? PIPELINE_UNAVAILABLE : status.getPipelineIndex();
+        runningLimelightPipeline = runningPipeline;
+        if (runningPipeline != requestedPipeline) {
+            requestLimelightPipeline();
+        }
+    }
+
+    private void requestLimelightPipeline() {
+        // Serialize a pending switch with the Limelight SDK's synchronized stop().
+        synchronized (limelight) {
+            if (!isStopRequested()) {
+                limelight.pipelineSwitch(requestedPipeline);
+            }
+        }
+    }
+
     /**
      * Watches for the turret's magnetic home position during the OpMode init period.
      * The turret should be positioned at the magnet before the match starts.
@@ -119,7 +212,8 @@ public abstract class InitOpMode extends LinearOpMode {
             telemetry.addData("Turret zero", turretZeroedAtMagnet
                     ? "Set at magnet (encoder = 0)"
                     : "Waiting for magnet position");
-            telemetry.addData("Turret encoder (ticks)", turretMotor.getCurrentPosition());
+            telemetry.addData("Turret encoder (ticks)", sampleTurretEncoder());
+            addLimelightPipelineTelemetry();
             telemetry.update();
             idle();
         }
@@ -138,7 +232,230 @@ public abstract class InitOpMode extends LinearOpMode {
     private void resetTurretEncoderAtMagnet() {
         turretMotor.setPower(0.0);
         turretMotor.setMode(DcMotorEx.RunMode.STOP_AND_RESET_ENCODER);
-        turretMotor.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
+        turretMotor.setTargetPositionTolerance(TURRET_POSITION_TOLERANCE_TICKS);
+        turretMotor.setTargetPosition(0);
+        turretMotor.setMode(DcMotorEx.RunMode.RUN_TO_POSITION);
         turretZeroedAtMagnet = true;
+        sampleTurretEncoder();
+    }
+
+    protected void updateTurretTracking() {
+        int currentTicks = sampleTurretEncoder();
+        telemetry.addData("Turret encoder (ticks)", currentTicks);
+        addLimelightPipelineTelemetry();
+        FiducialResult target = null;
+        StringBuilder tagIds = new StringBuilder();
+        LLResult result = limelight == null ? null : limelight.getLatestResult();
+        if (result != null && result.isValid() && result.getStaleness() <= MAX_RESULT_AGE_MS
+                && result.getPipelineIndex() == requestedPipeline) {
+            for (FiducialResult tag : result.getFiducialResults()) {
+                int id = tag.getFiducialId();
+                if (!isHiveTag(id)) {
+                    telemetry.addData("Warning: unexpected tag ID", id);
+                    continue;
+                }
+                if (tagIds.length() > 0) {
+                    tagIds.append(", ");
+                }
+                tagIds.append(id);
+
+                // Keep the current tag in view when possible, or pick the largest new tag.
+                if (Double.isFinite(tag.getTargetXDegrees())
+                        && (target == null || id == trackedTagId
+                        || (target.getFiducialId() != trackedTagId
+                        && tag.getTargetArea() > target.getTargetArea()))) {
+                    target = tag;
+                }
+            }
+        }
+
+        boolean tagSeen = tagIds.length() > 0;
+        telemetry.addData("Tag seen", tagSeen ? "Yes" : "No");
+        telemetry.addData("Tag IDs", tagSeen ? tagIds.toString() : "None");
+
+        trackedTagId = target == null ? -1 : target.getFiducialId();
+        double tx = target == null ? Double.NaN : target.getTargetXDegrees();
+        double ty = target == null ? Double.NaN : target.getTargetYDegrees();
+        telemetry.addData("Tracking tag", target == null ? "None" : String.valueOf(trackedTagId));
+        addTagAngleTelemetry("tx (deg)", tx);
+        addTagAngleTelemetry("ty (deg)", ty);
+        addTagDistanceTelemetry(target);
+        commandTurret(result, tx, currentTicks);
+    }
+
+    private int sampleTurretEncoder() {
+        int ticks = turretMotor.getCurrentPosition();
+        if (turretZeroedAtMagnet) {
+            long nowNanos = System.nanoTime();
+            turretEncoderHistory.put(nowNanos, ticks);
+            turretEncoderHistory.headMap(
+                    nowNanos - TimeUnit.MILLISECONDS.toNanos(TURRET_ENCODER_HISTORY_MS), false).clear();
+        }
+        return ticks;
+    }
+
+    private double turretTicksAt(long captureTimeNanos) {
+        Map.Entry<Long, Integer> before = turretEncoderHistory.floorEntry(captureTimeNanos);
+        if (before == null) {
+            return Double.NaN;
+        }
+        Map.Entry<Long, Integer> after = turretEncoderHistory.higherEntry(before.getKey());
+        if (after == null) {
+            return before.getValue();
+        }
+
+        double fraction = (double) (captureTimeNanos - before.getKey())
+                / (after.getKey() - before.getKey());
+        return before.getValue() + fraction * ((double) after.getValue() - before.getValue());
+    }
+
+    private void commandTurret(LLResult result, double tx, int currentTicks) {
+        if (!turretZeroedAtMagnet || result == null || !Double.isFinite(tx)) {
+            stopTurretMotor();
+            if (!turretZeroedAtMagnet) {
+                telemetry.addData("Turret", "Place at magnet during INIT to enable tracking");
+            }
+            return;
+        }
+
+        double frameTimestamp = result.getTimestamp();
+        long resultAgeMs = result.getStaleness();
+        long nowNanos = System.nanoTime();
+        if (!Double.isFinite(frameTimestamp) || frameTimestamp <= 0.0) {
+            stopTurretMotor();
+            telemetry.addData("Turret", "Limelight frame timestamp unavailable");
+            return;
+        }
+        if (resultAgeMs < 0 || resultAgeMs > MAX_RESULT_AGE_MS) {
+            stopTurretMotor();
+            return;
+        }
+        if (frameTimestamp == lastTurretFrameTimestamp) {
+            // A new HTTP response can still contain the same camera frame.
+            if (nowNanos - lastTurretFrameReceivedNanos > TimeUnit.MILLISECONDS.toNanos(MAX_RESULT_AGE_MS)) {
+                stopTurretMotor();
+                telemetry.addData("Turret", "Waiting for a new Limelight frame");
+            }
+            return;
+        }
+        lastTurretFrameTimestamp = frameTimestamp;
+        lastTurretFrameReceivedNanos = nowNanos - TimeUnit.MILLISECONDS.toNanos(resultAgeMs);
+
+        // Estimate capture time in the same clock used for the encoder samples.
+        double cameraLatencyMs = result.getCaptureLatency() + result.getTargetingLatency();
+        if (!Double.isFinite(cameraLatencyMs) || cameraLatencyMs < 0.0
+                || cameraLatencyMs + resultAgeMs > TURRET_ENCODER_HISTORY_MS) {
+            stopTurretMotor();
+            return;
+        }
+        long captureTimeNanos = lastTurretFrameReceivedNanos - Math.round(cameraLatencyMs * 1_000_000.0);
+        double captureTicks = turretTicksAt(captureTimeNanos);
+        if (!Double.isFinite(captureTicks)) {
+            stopTurretMotor();
+            return;
+        }
+
+        double requestedTicks = captureTicks + tx * TURRET_TICKS_PER_DEGREE;
+        if (Math.abs(requestedTicks - currentTicks) <= TURRET_DEADBAND_DEGREES * TURRET_TICKS_PER_DEGREE) {
+            stopTurretMotor();
+            return;
+        }
+        int targetTicks = (int) Math.round(Range.clip(requestedTicks,
+                -TURRET_MAX_TARGET_TICKS, TURRET_MAX_TARGET_TICKS));
+        if (targetTicks == currentTicks) {
+            stopTurretMotor();
+            telemetry.addData("Turret", "Travel limit reached");
+            return;
+        }
+
+        // The bounded position controls direction and limits travel even between driver loops.
+        turretVelocityCommanded = true;
+        turretMotor.setTargetPosition(targetTicks);
+        turretMotor.setVelocity(TURRET_MAX_TICKS_PER_SECOND);
+    }
+
+    protected void stopTurretMotor() {
+        if (turretVelocityCommanded) {
+            // Clear the hub's velocity target through the same API that set it.
+            turretMotor.setVelocity(0.0);
+            turretVelocityCommanded = false;
+        }
+    }
+
+    protected void stopTurretTracking() {
+        try {
+            stopTurretMotor();
+        } finally {
+            if (limelightStatusPoller != null) {
+                limelightStatusPoller.shutdownNow();
+            }
+            if (limelight != null) {
+                limelight.stop();
+            }
+        }
+    }
+
+    private boolean isHiveTag(int id) {
+        switch (requestedPipeline) {
+            case PIPE_ANY_HIVE:
+                return true;
+            case PIPE_RED_HIVE:
+                return id >= 30 && id <= 37;
+            case PIPE_BLUE_HIVE:
+                return id >= 38 && id <= 45;
+            default:
+                return false;
+        }
+    }
+
+    private void addTagAngleTelemetry(String caption, double degrees) {
+        if (Double.isFinite(degrees)) {
+            telemetry.addData(caption, "%.2f", degrees);
+        } else {
+            telemetry.addData(caption, "Unavailable");
+        }
+    }
+
+    private void addTagDistanceTelemetry(FiducialResult target) {
+        Pose3D tagPose = target == null ? null : target.getTargetPoseCameraSpace();
+        if (tagPose != null) {
+            Position offset = tagPose.getPosition().toUnit(DistanceUnit.METER);
+            double distance = Math.hypot(Math.hypot(offset.x, offset.y), offset.z);
+            if (Double.isFinite(distance) && distance > 0.0) {
+                telemetry.addData("Camera-to-tag distance (m)", "%.2f", distance);
+                return;
+            }
+        }
+        telemetry.addData("Camera-to-tag distance (m)", "Unavailable");
+    }
+
+    private void addLimelightPipelineTelemetry() {
+        telemetry.addData("Pipeline picked", "%d %s", requestedPipeline, pipelineName(requestedPipeline));
+        if (limelight == null) {
+            telemetry.addData("Pipeline running", "Configure Limelight3A as " + LIMELIGHT_NAME);
+            return;
+        }
+        int runningPipeline = runningLimelightPipeline;
+        if (runningPipeline == PIPELINE_UNAVAILABLE) {
+            telemetry.addData("Pipeline running", "Waiting for Limelight response (retrying)");
+            return;
+        }
+        telemetry.addData("Pipeline running", "%d %s", runningPipeline, pipelineName(runningPipeline));
+        if (runningPipeline != requestedPipeline) {
+            telemetry.addLine("Warning: Limelight pipeline mismatch. Retrying the selected pipeline.");
+        }
+    }
+
+    private static String pipelineName(int pipeline) {
+        switch (pipeline) {
+            case PIPE_ANY_HIVE:
+                return "AnyHive";
+            case PIPE_RED_HIVE:
+                return "RedHive";
+            case PIPE_BLUE_HIVE:
+                return "BlueHive";
+            default:
+                return "Unknown";
+        }
     }
 }
