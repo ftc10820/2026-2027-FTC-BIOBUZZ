@@ -36,18 +36,16 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 
 // Drive loop copied from the FTC SDK sample BasicOmniOpMode_Linear.
 // Uses our shared hardware initialization and adds intake, shooter, transfer, and flower ramp controls.
-public class TeleOpBlue extends MatchOpMode {
-    protected TrackingConfig.StartingSide startingSide() {
-        return TrackingConfig.StartingSide.GARDEN;
-    }
-
+@TeleOp(name="TeleOp Blue", group="FTC10820")
+public class TeleOpBlue extends InitOpMode {
     @Override
     public void runOpMode() {
+        initialize();
         try {
-            initializeMatch(TrackingConfig.Alliance.BLUE, startingSide(), false);
+            initializeTurretTracking(PIPE_BLUE_HIVE);
             runDriverControls();
         } finally {
-            finishMatch();
+            stopTurretTracking();
         }
     }
 
@@ -55,7 +53,6 @@ public class TeleOpBlue extends MatchOpMode {
         if (shooterMotor != null) {
             shooterMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         }
-
         boolean shooterRunning = false;
         double shooterRpm = SHOOTER_START_RPM;
         boolean dpadUpWasPressed = false;
@@ -66,6 +63,7 @@ public class TeleOpBlue extends MatchOpMode {
         boolean flowerRampAtPositionHalf = true;
         boolean leftBumperWasPressed = false;
 
+        waitForTurretZeroAtMagnet();
         waitForStart();
         if (isStopRequested()) {
             return;
@@ -73,6 +71,8 @@ public class TeleOpBlue extends MatchOpMode {
 
         while (opModeIsActive()) {
             try {
+                double max;
+
                 // POV Mode uses left joystick to go forward & strafe, and right joystick to rotate.
                 double axial = -gamepad1.left_stick_y;  // Note: pushing stick forward gives negative value
                 // Road Runner uses positive left strafe and counterclockwise rotation.
@@ -126,6 +126,8 @@ public class TeleOpBlue extends MatchOpMode {
                     stopperOpen = !stopperOpen;
                     stopperServo.setPosition(stopperOpen
                             ? STOPPER_OPEN_POSITION : STOPPER_CLOSED_POSITION);
+                    lightRight.setPosition(stopperOpen
+                            ? INDICATOR_GREEN_POSITION : INDICATOR_RED_POSITION);
                 }
                 yWasPressed = yPressed;
 
@@ -137,10 +139,13 @@ public class TeleOpBlue extends MatchOpMode {
                 }
                 leftBumperWasPressed = leftBumperPressed;
 
+                telemetry.clearAll();
                 updateTurretTracking();
-                updateShooterTelemetry(shooterRunning, shooterRpm);
+                addShooterTelemetry(shooterRunning, shooterRpm);
+                telemetry.update();
             } catch (Exception e) {
-              handleExpection(e);
+                stopTurretMotor();
+                handleExpection(e);
             }
         }
 
@@ -156,17 +161,17 @@ public class TeleOpBlue extends MatchOpMode {
         }
     }
 
-    private void updateShooterTelemetry(boolean shooterRunning, double shooterRpm) {
-        if (!telemetryDue()) return;
-        telemetry.clearAll();
+    private void addShooterTelemetry(boolean shooterRunning, double shooterRpm) {
         telemetry.addData("Shooter / transfer", shooterRunning ? "On" : "Off");
-        telemetry.addData("Shooter target speed", "%.0f RPM", shooterRpm);
+        telemetry.addData("Shooter selected (flywheel RPM)", "%.0f", shooterRpm);
+        telemetry.addData("Shooter commanded (flywheel RPM)", "%.0f",
+                shooterRunning ? shooterRpm : 0.0);
+        telemetry.addData("G2 shooter D-pad", "up=%s down=%s",
+                gamepad2.dpad_up, gamepad2.dpad_down);
         if (shooterMotor != null) {
-            telemetry.addData("Shooter speed", "%.0f RPM", shooterMotor.getVelocity() * 60.0 / 56.0);
+            telemetry.addData("Shooter RPM", "%.0f", shooterMotor.getVelocity() * 60.0 / 56.0);
         } else {
-            telemetry.addData("Shooter speed", "Unavailable");
+            telemetry.addData("Shooter RPM", "Unavailable");
         }
-        addTurretTelemetry();
-        telemetry.update();
     }
 }

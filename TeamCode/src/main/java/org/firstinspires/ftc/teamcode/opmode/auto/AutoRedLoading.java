@@ -2,13 +2,14 @@ package org.firstinspires.ftc.teamcode.opmode.auto;
 
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 
-import org.firstinspires.ftc.teamcode.opmode.MatchOpMode;
-import org.firstinspires.ftc.teamcode.opmode.TrackingConfig;
+import org.firstinspires.ftc.teamcode.opmode.InitOpMode;
 
-@Autonomous(name = "Auto Red Loading", group = "Auto", preselectTeleOp = "TeleOp Red Loading")
-public class AutoRedLoading extends MatchOpMode {
+@Autonomous(name = "Auto Red Loading", group = "Auto")
+public class AutoRedLoading extends InitOpMode {
     @Override
     public void runOpMode() {
-        runPoseAuto(TrackingConfig.Alliance.RED, TrackingConfig.StartingSide.LOADING);
+        telemetry.addLine("No autonomous actions configured");
+        telemetry.update();
+        waitForStart();
     }
 }
