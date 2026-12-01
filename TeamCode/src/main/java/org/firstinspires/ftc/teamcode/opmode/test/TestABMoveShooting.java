@@ -16,9 +16,9 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * Manual shooter A/B trial workflow. A capture records the current fresh camera pose and RPM
- * selection; the driver later labels that one pending trial as a hit or miss. This OpMode never
- * calls the turret-tracking update and does not command, zero, or infer a turret angle.
+ * Manual shooter A/B trial workflow. A capture records a fresh field pose and current RPM; while
+ * that trial is pending, it reuses the teammate's existing turret tracker. Hit/miss closes the
+ * trial and stores the turret's magnet-zeroed encoder angle without inventing a new angle model.
  */
 public abstract class TestABMoveShooting extends InitOpMode {
     private static final String TAG = "ShotCalibration";
@@ -33,12 +33,12 @@ public abstract class TestABMoveShooting extends InitOpMode {
         final double frameTimestamp;
         final double targetRpm;
         final double measuredRpm;
-        final double angleDegrees;
+        final double turretAngleDegrees;
         final boolean hit;
 
         TrialRecord(String tile, double xInches, double yInches, double headingDegrees,
                     double frameTimestamp, double targetRpm, double measuredRpm,
-                    double angleDegrees, boolean hit) {
+                    double turretAngleDegrees, boolean hit) {
             this.tile = tile;
             this.xInches = xInches;
             this.yInches = yInches;
@@ -46,7 +46,7 @@ public abstract class TestABMoveShooting extends InitOpMode {
             this.frameTimestamp = frameTimestamp;
             this.targetRpm = targetRpm;
             this.measuredRpm = measuredRpm;
-            this.angleDegrees = angleDegrees;
+            this.turretAngleDegrees = turretAngleDegrees;
             this.hit = hit;
         }
     }
@@ -56,6 +56,7 @@ public abstract class TestABMoveShooting extends InitOpMode {
         final FieldPoseSnapshot pose;
         final double targetRpm;
         final double measuredRpm;
+        double turretAngleDegrees = Double.NaN;
 
         PendingTrial(TestShotCalibration.TileCenter tile, FieldPoseSnapshot pose,
                      double targetRpm, double measuredRpm) {
@@ -71,6 +72,8 @@ public abstract class TestABMoveShooting extends InitOpMode {
         initialize();
         try {
             initializeTurretTracking(PIPE_ANY_HIVE);
+            // Use the teammate's magnetic home procedure so captured turret angles have a known zero.
+            waitForTurretZeroAtMagnet();
             runCalibrationControls();
         } finally {
             stopTurretTracking();
@@ -88,8 +91,10 @@ public abstract class TestABMoveShooting extends InitOpMode {
         }
         double selectedRpm = SHOOTER_START_RPM;
         boolean shooterRunning = false;
+        boolean stopperOpen = false;
         boolean pendingCapture = false;
         boolean dpadUpWasPressed = false;
+        boolean yWasPressed = false;
         boolean dpadDownWasPressed = false;
         boolean shooterToggleWasPressed = false;
         boolean captureWasPressed = false;
@@ -139,8 +144,24 @@ public abstract class TestABMoveShooting extends InitOpMode {
                     // The established gearing conversion is 56 motor encoder ticks per flywheel rev.
                     shooterMotor.setVelocity(shooterRunning ? selectedRpm * 56.0 / 60.0 : 0.0);
                 }
+                // Keep the teammate's G2-Y stopper control, and use G2-RB as an explicit feed
+                // request. Feeding is permitted only for a captured trial with the shooter on.
+                boolean yPressed = gamepad2.y;
+                if (yPressed && !yWasPressed) {
+                    stopperOpen = !stopperOpen;
+                    stopperServo.setPosition(stopperOpen
+                            ? STOPPER_OPEN_POSITION : STOPPER_CLOSED_POSITION);
+                    lightRight.setPosition(stopperOpen
+                            ? INDICATOR_GREEN_POSITION : INDICATOR_RED_POSITION);
+                }
+                yWasPressed = yPressed;
                 boolean feedPressed = gamepad2.right_bumper;
-                transferMotor.setPower(feedPressed ? 1.0 : 0.0);
+                boolean feeding = feedPressed && shooterRunning && pendingCapture && stopperOpen;
+                transferMotor.setPower(feeding ? 1.0 : 0.0);
+                if (feeding && pending != null && !Double.isFinite(pending.turretAngleDegrees)) {
+                    // Snapshot the teammate's magnet-zeroed turret angle when a shot is fed.
+                    pending.turretAngleDegrees = getTurretAngleDegrees();
+                }
 
                 // G1-A takes one on-demand snapshot. Valid frames are consumed once even when their
                 // pose is outside the requested tile area, so repeated button presses cannot reuse it.
@@ -185,7 +206,7 @@ public abstract class TestABMoveShooting extends InitOpMode {
                             pending.pose.xInches, pending.pose.yInches,
                             pending.pose.headingDegrees, pending.pose.frameTimestamp,
                             pending.targetRpm, pending.measuredRpm,
-                            pending.tile.angleDegrees, hit);
+                            pending.turretAngleDegrees, hit);
                     List<TrialRecord> tileTrials = trialsByTile.get(record.tile);
                     if (tileTrials == null) {
                         tileTrials = new ArrayList<>();
@@ -194,10 +215,10 @@ public abstract class TestABMoveShooting extends InitOpMode {
                     tileTrials.add(record);
                     Log.i(TAG, String.format(Locale.US,
                             "trial tile=%s result=%s pose=(%.2f, %.2f, %.2f deg) "
-                                    + "targetRpm=%.0f measuredRpm=%s angleDeg=%s frame=%.3f",
+                                    + "targetRpm=%.0f measuredRpm=%s turretAngleDeg=%s frame=%.3f",
                             record.tile, record.hit ? "HIT" : "MISS", record.xInches,
                             record.yInches, record.headingDegrees, record.targetRpm,
-                            formatOptional(record.measuredRpm), formatOptional(record.angleDegrees),
+                            formatOptional(record.measuredRpm), formatOptional(record.turretAngleDegrees),
                             record.frameTimestamp));
                     lastCaptureStatus = String.format(Locale.US,
                             "%s recorded at %.0f RPM", record.hit ? "HIT" : "MISS", record.targetRpm);
@@ -208,13 +229,21 @@ public abstract class TestABMoveShooting extends InitOpMode {
                 missWasPressed = missPressed;
 
                 telemetry.clearAll();
-                telemetry.addLine("Manual shooter calibration; no turret commands / no auto sweep");
+                // The teammate's targeting loop is active only during an explicit pending trial.
+                // This keeps Limelight/turret tracking out of ordinary driving and calibration idle.
+                if (pendingCapture) {
+                    updateTurretTracking();
+                }
+                telemetry.addLine("Manual shooter calibration; no auto RPM sweep");
                 telemetry.addData("Drive", "G1 sticks; selected Limelight pipeline: AnyHive");
                 telemetry.addData("Shooter", "%s | target %.0f flywheel RPM",
                         shooterRunning ? "ON" : "OFF", selectedRpm);
                 telemetry.addData("Measured shooter RPM", shooterMotor == null ? "Unavailable"
                         : String.format(Locale.US, "%.0f", shooterMotor.getVelocity() * 60.0 / 56.0));
-                telemetry.addData("Feed", feedPressed ? "On (G2 RB held)" : "Off");
+                telemetry.addData("Stopper", stopperOpen ? "Open (G2 Y toggles)" : "Closed (G2 Y toggles)");
+                telemetry.addData("Feed", feeding ? "Feeding pending trial" : "Off; G2 RB feeds when ready");
+                double currentTurretAngle = getTurretAngleDegrees();
+                telemetry.addData("Turret angle", formatOptional(currentTurretAngle) + " deg from INIT magnet zero");
                 telemetry.addData("Capture", lastCaptureStatus);
                 if (pendingCapture && pending != null) {
                     telemetry.addData("Pending pose", "%s (%.2f, %.2f) in, heading %.1f deg",
@@ -223,7 +252,7 @@ public abstract class TestABMoveShooting extends InitOpMode {
                     telemetry.addData("Pending trial RPM", "target %.0f / measured %s",
                             pending.targetRpm, formatOptional(pending.measuredRpm));
                 }
-                telemetry.addData("Controls", "G1 A capture | X hit | B miss | RB shooter | G2 d-pad RPM | RB feed");
+                telemetry.addData("Controls", "G1 A capture | X hit | B miss | RB shooter | G2 d-pad RPM | Y gate | RB feed");
                 addTrialSummaryTelemetry(trialsByTile);
                 telemetry.update();
             } catch (Exception e) {
@@ -248,13 +277,14 @@ public abstract class TestABMoveShooting extends InitOpMode {
      */
     private void addTrialSummaryTelemetry(Map<String, List<TrialRecord>> trialsByTile) {
         int totalTrials = 0;
-        for (Map.Entry<String, List<TrialRecord>> entry : trialsByTile.entrySet()) {
-            totalTrials += entry.getValue().size();
-            telemetry.addData("Trials " + entry.getKey(), entry.getValue().size());
-        }
-        telemetry.addData("Recorded trials", totalTrials);
-        Map<Integer, int[]> byRpm = new TreeMap<>();
-        for (List<TrialRecord> tileTrials : trialsByTile.values()) {
+        for (Map.Entry<String, List<TrialRecord>> tileEntry : trialsByTile.entrySet()) {
+            List<TrialRecord> tileTrials = tileEntry.getValue();
+            totalTrials += tileTrials.size();
+            telemetry.addData("Trials " + tileEntry.getKey(), tileTrials.size());
+
+            // Compare RPM settings independently for each field tile so results from opposite ends
+            // of the field are never mixed into a misleading shared recommendation.
+            Map<Integer, int[]> byRpm = new TreeMap<>();
             for (TrialRecord record : tileTrials) {
                 int rpm = (int) Math.round(record.targetRpm);
                 int[] counts = byRpm.get(rpm);
@@ -263,33 +293,29 @@ public abstract class TestABMoveShooting extends InitOpMode {
                     byRpm.put(rpm, counts);
                 }
                 counts[0]++;
-                if (record.hit) {
-                    counts[1]++;
-                }
+                if (record.hit) counts[1]++;
+            }
+
+            int repeatedSettings = 0;
+            StringBuilder rates = new StringBuilder();
+            for (Map.Entry<Integer, int[]> rpmEntry : byRpm.entrySet()) {
+                int[] counts = rpmEntry.getValue();
+                if (counts[0] >= 2) repeatedSettings++;
+                if (rates.length() > 0) rates.append(" | ");
+                rates.append(rpmEntry.getKey()).append(" RPM: ")
+                        .append(counts[1]).append('/').append(counts[0]).append(" hits");
+            }
+
+            if (repeatedSettings >= 2) {
+                telemetry.addData("RPM " + tileEntry.getKey(), "Provisional: " + rates);
+            } else {
+                telemetry.addData("RPM " + tileEntry.getKey(), byRpm.isEmpty()
+                        ? "No completed trials" : rates.toString());
             }
         }
-        int repeatedSettings = 0;
-        StringBuilder rates = new StringBuilder();
-        for (Map.Entry<Integer, int[]> entry : byRpm.entrySet()) {
-            int[] counts = entry.getValue();
-            if (counts[0] >= 2) {
-                repeatedSettings++;
-            }
-            if (rates.length() > 0) {
-                rates.append(" | ");
-            }
-            rates.append(entry.getKey()).append(" RPM: ").append(counts[1]).append('/')
-                    .append(counts[0]).append(" hits");
-        }
-        if (repeatedSettings >= 2) {
-            telemetry.addData("Provisional comparison", rates.toString());
-            telemetry.addLine("Exploratory only: repeated trials at 2+ settings are not a true optimum.");
-        } else {
-            telemetry.addData("RPM comparison", byRpm.isEmpty()
-                    ? "No completed trials" : rates.toString());
-            telemetry.addLine("Need 2+ trials at each of 2+ RPM settings for provisional comparison.");
-        }
-        telemetry.addLine("Tile angles: INSERT TEAM DATA HERE (all placeholders currently NaN)");
+        telemetry.addData("Recorded trials", totalTrials);
+        telemetry.addLine("Tile-specific RPM results are exploratory, not a guaranteed optimum.");
+        telemetry.addLine("Turret angle is sampled from the teammate's magnet-zeroed encoder when feeding; unavailable if not homed.");
     }
 
     private static String formatOptional(double value) {

@@ -371,6 +371,18 @@ public abstract class InitOpMode extends LinearOpMode {
         return ticks;
     }
 
+    /**
+     * Returns the current turret angle measured from the teammate's magnet-established encoder
+     * zero. This is read-only: it never runs the Limelight tracking loop or commands the turret.
+     */
+    protected final double getTurretAngleDegrees() {
+        if (turretMotor == null || !turretZeroedAtMagnet
+                || !Double.isFinite(TURRET_TICKS_PER_DEGREE) || TURRET_TICKS_PER_DEGREE <= 0.0) {
+            return Double.NaN;
+        }
+        return sampleTurretEncoder() / TURRET_TICKS_PER_DEGREE;
+    }
+
     private double turretTicksAt(long captureTimeNanos) {
         Map.Entry<Long, Integer> before = turretEncoderHistory.floorEntry(captureTimeNanos);
         if (before == null) {
