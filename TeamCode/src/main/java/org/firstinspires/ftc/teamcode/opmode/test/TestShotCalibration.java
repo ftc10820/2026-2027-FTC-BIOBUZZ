@@ -1,95 +1,69 @@
 package org.firstinspires.ftc.teamcode.opmode.test;
 
-import com.acmerobotics.dashboard.config.Config;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 /**
- * Field position definitions and deliberately-unset shooting-angle placeholders for calibration.
- * Tile names are identifiers only; all coordinates are inches in the centered FTC field frame.
- * Teammate-provided turret/shooting-angle data should be inserted into the matching fields below.
+ * Field tile references and measured shot-trial values for the manual A/B calibration OpMode.
+ * Coordinates and tolerance are in inches; classification reports the nearest center without
+ * changing the measured pose. Populate the angle constants with team-measured data only.
  */
-@Config
 public final class TestShotCalibration {
-    /** Maximum distance from a defined center allowed when assigning a captured robot pose. */
-    public static double POSITION_MATCH_TOLERANCE_INCHES = 12.0;
+    public static final double DEFAULT_TILE_TOLERANCE_INCHES = 12.0;
 
-    /** Per-position angle placeholders. Replace only when the team's angle source is available. */
-    public static double V1_SHOOTING_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
-    public static double W1_SHOOTING_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
-    public static double X1_SHOOTING_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
-    public static double Y1_SHOOTING_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
-    public static double V6_SHOOTING_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
-    public static double W6_SHOOTING_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
-    public static double X6_SHOOTING_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
-    public static double Y6_SHOOTING_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
+    // Team-owned launch-angle data intentionally remains unset until measured on the robot.
+    public static final double V1_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
+    public static final double W1_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
+    public static final double X1_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
+    public static final double Y1_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
+    public static final double V6_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
+    public static final double W6_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
+    public static final double X6_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
+    public static final double Y6_ANGLE_DEGREES = Double.NaN; // INSERT TEAM DATA HERE
 
-    public static final class FieldPosition {
-        public final String tile;
+    public static final class TileCenter {
+        public final String label;
         public final double xInches;
         public final double yInches;
+        public final double angleDegrees;
 
-        private FieldPosition(String tile, double xInches, double yInches) {
-            this.tile = tile;
+        private TileCenter(String label, double xInches, double yInches, double angleDegrees) {
+            this.label = label;
             this.xInches = xInches;
             this.yInches = yInches;
+            this.angleDegrees = angleDegrees;
         }
     }
 
-    public static final class PositionMatch {
-        public final FieldPosition position;
-        public final double distanceInches;
-
-        private PositionMatch(FieldPosition position, double distanceInches) {
-            this.position = position;
-            this.distanceInches = distanceInches;
-        }
-    }
-
-    /** FTC field center positions. The labels are not numeric coordinates. */
-    public static final FieldPosition[] POSITIONS = {
-            new FieldPosition("V1", -60.0, -60.0),
-            new FieldPosition("W1", -36.0, -60.0),
-            new FieldPosition("X1", -12.0, -60.0),
-            new FieldPosition("Y1", 12.0, -60.0),
-            new FieldPosition("V6", -60.0, 60.0),
-            new FieldPosition("W6", -36.0, 60.0),
-            new FieldPosition("X6", -12.0, 60.0),
-            new FieldPosition("Y6", 12.0, 60.0)
-    };
+    public static final List<TileCenter> TILE_CENTERS = Collections.unmodifiableList(Arrays.asList(
+            new TileCenter("V1", -60.0, -60.0, V1_ANGLE_DEGREES),
+            new TileCenter("W1", -36.0, -60.0, W1_ANGLE_DEGREES),
+            new TileCenter("X1", -12.0, -60.0, X1_ANGLE_DEGREES),
+            new TileCenter("Y1", 12.0, -60.0, Y1_ANGLE_DEGREES),
+            new TileCenter("V6", -60.0, 60.0, V6_ANGLE_DEGREES),
+            new TileCenter("W6", -36.0, 60.0, W6_ANGLE_DEGREES),
+            new TileCenter("X6", -12.0, 60.0, X6_ANGLE_DEGREES),
+            new TileCenter("Y6", 12.0, 60.0, Y6_ANGLE_DEGREES)
+    ));
 
     private TestShotCalibration() { }
 
-    /** Assign to the nearest center, never by label arithmetic or a snapping pose correction. */
-    public static PositionMatch nearestPosition(double xInches, double yInches) {
-        if (!Double.isFinite(xInches) || !Double.isFinite(yInches)) {
+    /** Returns the closest tile only when it lies within the supplied center tolerance. */
+    public static TileCenter nearestTile(double xInches, double yInches, double toleranceInches) {
+        if (!Double.isFinite(xInches) || !Double.isFinite(yInches)
+                || !Double.isFinite(toleranceInches) || toleranceInches < 0.0) {
             return null;
         }
-        FieldPosition nearest = null;
+        TileCenter nearest = null;
         double nearestDistance = Double.POSITIVE_INFINITY;
-        for (FieldPosition position : POSITIONS) {
-            double distance = Math.hypot(xInches - position.xInches, yInches - position.yInches);
+        for (TileCenter center : TILE_CENTERS) {
+            double distance = Math.hypot(xInches - center.xInches, yInches - center.yInches);
             if (distance < nearestDistance) {
-                nearest = position;
                 nearestDistance = distance;
+                nearest = center;
             }
         }
-        if (nearest == null || !Double.isFinite(POSITION_MATCH_TOLERANCE_INCHES)
-                || POSITION_MATCH_TOLERANCE_INCHES < 0.0
-                || nearestDistance > POSITION_MATCH_TOLERANCE_INCHES) {
-            return null;
-        }
-        return new PositionMatch(nearest, nearestDistance);
-    }
-
-    /** Returns the teammate-provided per-position angle, or NaN while that data is pending. */
-    public static double shootingAngleDegrees(String tile) {
-        if ("V1".equals(tile)) return V1_SHOOTING_ANGLE_DEGREES;
-        if ("W1".equals(tile)) return W1_SHOOTING_ANGLE_DEGREES;
-        if ("X1".equals(tile)) return X1_SHOOTING_ANGLE_DEGREES;
-        if ("Y1".equals(tile)) return Y1_SHOOTING_ANGLE_DEGREES;
-        if ("V6".equals(tile)) return V6_SHOOTING_ANGLE_DEGREES;
-        if ("W6".equals(tile)) return W6_SHOOTING_ANGLE_DEGREES;
-        if ("X6".equals(tile)) return X6_SHOOTING_ANGLE_DEGREES;
-        if ("Y6".equals(tile)) return Y6_SHOOTING_ANGLE_DEGREES;
-        return Double.NaN;
+        return nearestDistance <= toleranceInches ? nearest : null;
     }
 }
