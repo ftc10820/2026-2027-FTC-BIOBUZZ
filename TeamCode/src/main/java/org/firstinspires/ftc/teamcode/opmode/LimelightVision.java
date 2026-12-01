@@ -6,6 +6,7 @@ import com.qualcomm.hardware.limelightvision.LLStatus;
 import com.qualcomm.hardware.limelightvision.Limelight3A;
 
 import org.firstinspires.ftc.robotcore.external.Telemetry;
+import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
 import org.firstinspires.ftc.robotcore.external.navigation.Position;
@@ -38,6 +39,35 @@ public final class LimelightVision {
             this.tyDegrees = tyDegrees;
             this.cameraRangeMeters = cameraRangeMeters;
             this.frameTimestamp = frameTimestamp;
+        }
+    }
+
+    /** Immutable result from an explicitly requested field-pose read. */
+    public static final class FieldPoseSnapshot {
+        public final boolean valid;
+        public final double xInches;
+        public final double yInches;
+        public final double headingDegrees;
+        public final double headingRadians;
+        /** Raw SDK frame timestamp, retained for detecting reuse of the same camera frame. */
+        public final double frameTimestamp;
+        public final long frameAgeMs;
+        public final int tagCount;
+        public final String failureReason;
+
+        private FieldPoseSnapshot(boolean valid, double xInches, double yInches,
+                                  double headingDegrees, double headingRadians,
+                                  double frameTimestamp, long frameAgeMs, int tagCount,
+                                  String failureReason) {
+            this.valid = valid;
+            this.xInches = xInches;
+            this.yInches = yInches;
+            this.headingDegrees = headingDegrees;
+            this.headingRadians = headingRadians;
+            this.frameTimestamp = frameTimestamp;
+            this.frameAgeMs = frameAgeMs;
+            this.tagCount = tagCount;
+            this.failureReason = failureReason;
         }
     }
 
@@ -228,6 +258,65 @@ public final class LimelightVision {
         return new TargetReading(true, currentTarget.getFiducialId(),
                 currentTarget.getTargetXDegrees(), currentTarget.getTargetYDegrees(),
                 rangeMeters, capture * 1e-9);
+    }
+
+    /**
+     * Reads exactly one latest-result snapshot when called. Calibration code calls this only on
+     * the operator's capture edge; this method never updates the drive/localizer. Freshness is
+     * determined from SDK staleness, the configured pipeline, result validity, tag count, and
+     * finite pose coordinates. Limelight field coordinates are converted from meters to inches.
+     */
+    public FieldPoseSnapshot getFieldPoseSnapshot() {
+        if (camera == null) {
+            return invalidFieldPose("Limelight unavailable", Double.NaN, -1, 0);
+        }
+        try {
+            LLResult result = camera.getLatestResult();
+            if (result == null) {
+                return invalidFieldPose("No Limelight result", Double.NaN, -1, 0);
+            }
+            double timestamp = result.getTimestamp();
+            long ageMs = result.getStaleness();
+            int tagCount = result.getBotposeTagCount();
+            if (result.getPipelineIndex() != selectedPipeline) {
+                return invalidFieldPose("Wrong pipeline", timestamp, ageMs, tagCount);
+            }
+            if (!Double.isFinite(timestamp) || timestamp <= 0.0
+                    || ageMs < 0 || ageMs > MAX_FRAME_AGE_MS) {
+                return invalidFieldPose("Pose frame stale or timestamp unavailable", timestamp,
+                        ageMs, tagCount);
+            }
+            if (!result.isValid()) {
+                return invalidFieldPose("Limelight result invalid", timestamp, ageMs, tagCount);
+            }
+            if (tagCount < 1) {
+                return invalidFieldPose("No AprilTag botpose contributors", timestamp, ageMs, tagCount);
+            }
+            Pose3D botpose = result.getBotpose();
+            if (botpose == null || botpose.getPosition() == null
+                    || botpose.getOrientation() == null) {
+                return invalidFieldPose("Botpose unavailable", timestamp, ageMs, tagCount);
+            }
+            Position position = botpose.getPosition().toUnit(DistanceUnit.INCH);
+            double headingDegrees = botpose.getOrientation().getYaw(AngleUnit.DEGREES);
+            double headingRadians = botpose.getOrientation().getYaw(AngleUnit.RADIANS);
+            if (position == null || !Double.isFinite(position.x) || !Double.isFinite(position.y)
+                    || !Double.isFinite(headingDegrees) || !Double.isFinite(headingRadians)) {
+                return invalidFieldPose("Botpose contains non-finite coordinates", timestamp,
+                        ageMs, tagCount);
+            }
+            return new FieldPoseSnapshot(true, position.x, position.y, headingDegrees,
+                    headingRadians, timestamp, ageMs, tagCount, "OK");
+        } catch (RuntimeException exception) {
+            return invalidFieldPose("Limelight read failed: " + exception.getClass().getSimpleName(),
+                    Double.NaN, -1, 0);
+        }
+    }
+
+    private static FieldPoseSnapshot invalidFieldPose(String reason, double timestamp,
+                                                       long ageMs, int tagCount) {
+        return new FieldPoseSnapshot(false, Double.NaN, Double.NaN, Double.NaN, Double.NaN,
+                timestamp, ageMs, tagCount, reason);
     }
 
     public void addTelemetry(Telemetry telemetry) {

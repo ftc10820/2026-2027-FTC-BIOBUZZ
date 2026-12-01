@@ -1,346 +1,410 @@
 package org.firstinspires.ftc.teamcode.opmode.test;
 
+import android.util.Log;
+
 import com.acmerobotics.dashboard.config.Config;
-import com.acmerobotics.roadrunner.Pose2d;
+import com.acmerobotics.roadrunner.PoseVelocity2d;
+import com.acmerobotics.roadrunner.Vector2d;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 
 import org.firstinspires.ftc.teamcode.PIDConstants;
 import org.firstinspires.ftc.teamcode.opmode.InitOpMode;
 import org.firstinspires.ftc.teamcode.opmode.LimelightVision;
-import org.firstinspires.ftc.teamcode.opmode.TrackingConfig;
-import org.firstinspires.ftc.teamcode.opmode.TurretTracking;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
- * AprilTag range and Pinpoint pose test with an explicitly gated shot-test mode.
- *
- * Actuators are disabled by default. After enabling the Dashboard safety switch and confirming
- * encoder scales, G1 right bumper toggles the calibrated shooter/turret setpoints and G2 right
- * bumper feeds only while the target is fresh and both mechanisms are ready. This OpMode never
- * drives the chassis.
+ * Driver-controlled shooter calibration. Limelight field pose is read only when G1 A is newly
+ * pressed; each accepted snapshot assigns a nearby named tile and creates one pending trial.
+ * Flywheel RPM is manually adjusted between shots and turret/shooting angles remain uncommanded.
  */
 @Config
 @TeleOp(name = "Test AB Move Shooting", group = "FTC10820 Test")
 public class TestABMoveShooting extends InitOpMode {
-    /** 0 = any hive tag, 1 = red tag IDs, 2 = blue tag IDs (matches InitOpMode pipelines). */
+    /** AprilTag pipeline configured for the Limelight field botpose. */
     public static int SELECTED_PIPELINE = 0;
 
-    // Record the current camera mounting for test logs. These values are not applied to the
-    // camera-to-tag range; a field-relative transform also needs a known AprilTag field pose.
-    public static double CAMERA_FORWARD_OFFSET_INCHES = 0.0;
-    public static double CAMERA_LEFT_OFFSET_INCHES = 0.0;
-    public static double CAMERA_HEIGHT_INCHES = 0.0;
-    public static double CAMERA_YAW_OFFSET_DEGREES = 0.0;
-    public static double CAMERA_PITCH_DEGREES = 0.0;
+    private static final String TAG = "ShotCalibration";
+    private static final double INITIAL_SHOOTER_RPM = 2200.0;
+    private static final double SHOOTER_RPM_STEP = 50.0;
+    private static final double MIN_SHOOTER_RPM = 250.0;
 
-    /** Set to the robot's known starting pose in the team's Road Runner field frame. */
-    public static double START_FIELD_X_INCHES = 0.0;
-    public static double START_FIELD_Y_INCHES = 0.0;
-    public static double START_HEADING_DEGREES = 0.0;
+    private static final class Trial {
+        final int number;
+        final String tile;
+        final double xInches;
+        final double yInches;
+        final double headingDegrees;
+        final double targetRpm;
+        final double measuredRpm;
+        final double shootingAngleDegrees;
+        final double poseFrameTimestamp;
+        String outcome = "PENDING";
 
-    /** Must be explicitly enabled in FTC Dashboard before any shooter/turret/feed output. */
-    public static boolean ENABLE_ACTUATOR_TEST = false;
+        Trial(int number, String tile, LimelightVision.FieldPoseSnapshot pose,
+              double targetRpm, double measuredRpm, double shootingAngleDegrees) {
+            this.number = number;
+            this.tile = tile;
+            this.xInches = pose.xInches;
+            this.yInches = pose.yInches;
+            this.headingDegrees = pose.headingDegrees;
+            this.targetRpm = targetRpm;
+            this.measuredRpm = measuredRpm;
+            this.shootingAngleDegrees = shootingAngleDegrees;
+            this.poseFrameTimestamp = pose.frameTimestamp;
+        }
 
-    /** Low RUN_TO_POSITION power fraction. Confirm the turret area is clear before enabling. */
-    public static double TURRET_TEST_POWER = 0.15;
-
-    /** Actual flywheel RPM must be within this band before feeding is allowed. */
-    public static double SHOOTER_READY_TOLERANCE_RPM = 100.0;
-
-    /** Turret encoder position must be within this many degrees before feeding. */
-    public static double TURRET_READY_TOLERANCE_DEGREES = 2.0;
-
-    /** The TeleOp search moves the turret in bounded 5-degree steps. */
-    private static final double VISION_SEARCH_STEP_DEGREES = 5.0;
-
-    private TurretTracking testTurret;
-    private double visionSearchTargetDegrees = Double.NaN;
-    private double visionSearchDirection = 1.0;
-
-    /** Subclasses may opt into a bounded search when no fresh AprilTag is visible. */
-    protected boolean searchWhenTargetMissing() {
-        return false;
-    }
-
-    private static final class ShotSolution {
-        final boolean valid;
-        final double flywheelRpm;
-        final double turretDegrees;
-
-        ShotSolution(boolean valid, double flywheelRpm, double turretDegrees) {
-            this.valid = valid;
-            this.flywheelRpm = flywheelRpm;
-            this.turretDegrees = turretDegrees;
+        String record() {
+            return String.format("trial=%d tile=%s pose=(%.1f, %.1f in, %.1f deg) "
+                            + "target=%.0f RPM actual=%s RPM shootingAngle=%s outcome=%s frame=%s",
+                    number, tile, xInches, yInches, headingDegrees, targetRpm,
+                    Double.isFinite(measuredRpm) ? String.format("%.0f", measuredRpm) : "unavailable",
+                    Double.isFinite(shootingAngleDegrees)
+                            ? String.format("%.1f deg", shootingAngleDegrees) : "pending",
+                    outcome, Double.isFinite(poseFrameTimestamp)
+                            ? String.format("%.0f", poseFrameTimestamp) : "unavailable");
         }
     }
 
+    private static final class RpmStats {
+        int shots;
+        int hits;
+    }
+
+    private final Map<String, List<Trial>> trialsByTile = new LinkedHashMap<>();
+    private Trial pendingTrial;
+    private int nextTrialNumber = 1;
+    private double shooterRpm = INITIAL_SHOOTER_RPM;
+    private boolean shooterRunning;
+    private double lastCapturedFrameTimestamp = Double.NaN;
+    private String captureStatus = "Press G1 A when positioned to capture pose and start a trial.";
+
     @Override
     public void runOpMode() throws InterruptedException {
-        boolean hardwareReady = false;
         try {
+            /* Initialization configures the selected Limelight pipeline, drive and shooter hardware.
+             * The camera's status poller may report pipeline status, but field-pose frames are not
+             * requested here or in the driver loop; they are consumed only on the G1 A capture edge. */
             int pipeline = Math.max(PIPE_ANY_HIVE, Math.min(PIPE_BLUE_HIVE, SELECTED_PIPELINE));
             initialize(pipeline);
-            hardwareReady = true;
-            drive.localizer.setPose(new Pose2d(START_FIELD_X_INCHES, START_FIELD_Y_INCHES,
-                    Math.toRadians(START_HEADING_DEGREES)));
+            for (TestShotCalibration.FieldPosition position : TestShotCalibration.POSITIONS) {
+                trialsByTile.put(position.tile, new ArrayList<>());
+            }
+            if (shooterMotor != null) {
+                shooterMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+            }
+            stopShotMechanisms();
+            if (vision != null) {
+                vision.startStatusPolling();
+            }
             if (pipeline != SELECTED_PIPELINE) {
-                telemetry.addData("Pipeline warning", "Invalid %d; using %d", SELECTED_PIPELINE, pipeline);
+                captureStatus = String.format(Locale.US, "Invalid pipeline %d; using %d.",
+                        SELECTED_PIPELINE, pipeline);
             }
 
-            // This controller captures the turret encoder position at INIT as the zero angle.
-            prepareTurretForTest();
-            stopShotMechanisms();
-            vision.startStatusPolling();
-
-            telemetry.addLine("CHASSIS DRIVE DISABLED. Actuator test is OFF by default.");
-            telemetry.addLine("Secure robot; confirm encoder scales, then enable ENABLE_ACTUATOR_TEST in Dashboard.");
-            telemetry.addLine("G1 right bumper: toggle shooter/turret. G2 right bumper: feed only when ready.");
-            telemetry.addLine("Keep the robot still while Pinpoint initializes in INIT.");
+            telemetry.addLine("Manual drive enabled. Position robot at a marked tile center.");
+            telemetry.addLine("G1 A: capture fresh field pose + trial; G1 X: hit; G1 B: miss.");
+            telemetry.addLine("G1 RB: shooter toggle; G2 D-pad: +/-50 RPM; hold G2 RB: feed.");
+            telemetry.addLine("No turret angle is commanded. G1 A must be pressed once per capture.");
             telemetry.update();
-
             waitForStart();
             if (isStopRequested()) {
                 return;
             }
 
-            boolean shooterRequested = false;
-            boolean previousToggleButton = false;
+            boolean previousShooterToggle = false;
+            boolean previousDpadUp = false;
+            boolean previousDpadDown = false;
+            boolean previousCapture = false;
+            boolean previousHit = false;
+            boolean previousMiss = false;
+
+            /* The loop preserves the team's cubic mecanum response and manual RPM workflow. Pose
+             * reads are edge-triggered below, so a cached Limelight frame is never repeatedly used
+             * to update robot localization or silently reassign a tile while the robot is moving. */
             while (opModeIsActive()) {
-                // Keep odometry current whether or not an AprilTag is visible.
-                drive.updatePoseEstimate();
-                vision.update();
+                double axial = cube(-gamepad1.left_stick_y);
+                double lateral = cube(-gamepad1.left_stick_x);
+                double yaw = cube(-gamepad1.right_stick_x);
+                drive.setDrivePowers(new PoseVelocity2d(
+                        new Vector2d(axial, lateral), yaw));
 
-                Pose2d pose = drive.localizer.getPose();
-                LimelightVision.TargetReading target = vision.getTargetReading();
-                if (!ENABLE_ACTUATOR_TEST) {
-                    shooterRequested = false;
+                boolean shooterToggle = gamepad1.right_bumper;
+                if (shooterToggle && !previousShooterToggle) {
+                    shooterRunning = !shooterRunning;
                 }
-                boolean toggleButton = ENABLE_ACTUATOR_TEST && gamepad1.right_bumper;
-                if (toggleButton && !previousToggleButton) {
-                    shooterRequested = !shooterRequested;
-                }
-                previousToggleButton = toggleButton;
+                previousShooterToggle = shooterToggle;
 
-                ShotSolution solution = calculateShot(target);
-                boolean shotReady = ENABLE_ACTUATOR_TEST && shooterRequested
-                        && solution.valid
-                        && TestShotCalibration.TICKS_PER_FLYWHEEL_REV_CONFIRMED
-                        && TestShotCalibration.TURRET_ENCODER_SCALE_CONFIRMED
-                        && shooterMotor != null;
-                boolean turretAtTarget = false;
-                boolean shooterAtSpeed = false;
-                boolean searchingForTarget = false;
-                if (shotReady) {
-                    turretAtTarget = commandTurret(solution.turretDegrees);
-                    shooterAtSpeed = commandShooter(solution.flywheelRpm);
-                } else if (ENABLE_ACTUATOR_TEST && shooterRequested
-                        && searchWhenTargetMissing() && !target.valid) {
-                    // Search only the turret; shooter and feeder remain stopped without a fresh tag.
-                    setFeedPower(false);
-                    stopShooter();
-                    searchingForTarget = commandVisionSearch();
-                } else {
-                    stopShotMechanisms();
+                boolean dpadUp = gamepad2.dpad_up;
+                boolean dpadDown = gamepad2.dpad_down;
+                if (dpadUp && !previousDpadUp) {
+                    shooterRpm += SHOOTER_RPM_STEP;
                 }
+                if (dpadDown && !previousDpadDown) {
+                    shooterRpm = Math.max(MIN_SHOOTER_RPM, shooterRpm - SHOOTER_RPM_STEP);
+                }
+                previousDpadUp = dpadUp;
+                previousDpadDown = dpadDown;
 
-                boolean feedRequested = ENABLE_ACTUATOR_TEST && gamepad2.right_bumper;
-                boolean feeding = feedRequested && shooterRequested && shotReady
-                        && turretAtTarget && shooterAtSpeed;
-                setFeedPower(feeding);
-                updateTestTelemetry(pose, target, solution, shooterRequested,
-                        turretAtTarget, shooterAtSpeed, feeding, searchingForTarget);
+                updateShooterAndFeeder();
+
+                boolean capturePressed = gamepad1.a;
+                if (capturePressed && !previousCapture) {
+                    captureTrialAtCurrentPose();
+                }
+                previousCapture = capturePressed;
+
+                boolean hitPressed = gamepad1.x;
+                if (hitPressed && !previousHit) {
+                    markPendingTrial("HIT");
+                }
+                previousHit = hitPressed;
+
+                boolean missPressed = gamepad1.b;
+                if (missPressed && !previousMiss) {
+                    markPendingTrial("MISS");
+                }
+                previousMiss = missPressed;
+
+                updateCalibrationTelemetry();
                 sleep(20);
             }
         } finally {
-            // Stop camera/background polling and leave every mechanism in a safe state.
+            /* Stop camera polling and every actuator even if initialization or the driver loop
+             * exits exceptionally. This mode never operates the turret; shutdown still zeros it. */
             if (vision != null) {
                 vision.stop();
             }
-            safeStopActuators(hardwareReady);
+            safeStopActuators();
         }
     }
 
-    private void prepareTurretForTest() {
-        if (turretMotor != null) {
-            testTurret = new TurretTracking(turretMotor);
-        }
+    private static double cube(double value) {
+        double cubed = value * value * value;
+        return Double.isFinite(cubed) ? cubed : 0.0;
     }
 
-    private ShotSolution calculateShot(LimelightVision.TargetReading target) {
-        if (target == null || !target.valid) {
-            return new ShotSolution(false, Double.NaN, Double.NaN);
-        }
-        double rpm = TestShotCalibration.rpmForDistance(target.cameraRangeMeters);
-        double turretDegrees = TestShotCalibration.turretDegreesForDistance(target.cameraRangeMeters);
-        return new ShotSolution(Double.isFinite(rpm) && rpm > 0.0
-                && Double.isFinite(turretDegrees), rpm, turretDegrees);
-    }
-
-    private boolean commandTurret(double targetDegrees) {
-        if (testTurret == null || !TestShotCalibration.TURRET_ENCODER_SCALE_CONFIRMED) {
-            return false;
-        }
-        if (!testTurret.commandTestAngle(targetDegrees, TURRET_TEST_POWER)) {
-            return false;
-        }
-        return testTurret.isAtTestTarget(TURRET_READY_TOLERANCE_DEGREES);
-    }
-
-    private boolean commandVisionSearch() {
-        if (testTurret == null || !TestShotCalibration.TURRET_ENCODER_SCALE_CONFIRMED
-                || !Double.isFinite(TrackingConfig.SAFE_MIN_DEG)
-                || !Double.isFinite(TrackingConfig.SAFE_MAX_DEG)
-                || TrackingConfig.SAFE_MIN_DEG >= TrackingConfig.SAFE_MAX_DEG) {
-            if (testTurret != null) testTurret.stop();
-            return false;
-        }
-
-        if (!Double.isFinite(visionSearchTargetDegrees)) {
-            double currentAngle = testTurret.getTestAngleDegrees();
-            if (!Double.isFinite(currentAngle)) {
-                testTurret.stop();
-                return false;
-            }
-            visionSearchTargetDegrees = Math.max(TrackingConfig.SAFE_MIN_DEG,
-                    Math.min(TrackingConfig.SAFE_MAX_DEG, currentAngle));
-            visionSearchDirection = 1.0;
-        }
-
-        if (testTurret.isAtTestTarget(TURRET_READY_TOLERANCE_DEGREES)) {
-            double nextAngle = visionSearchTargetDegrees
-                    + visionSearchDirection * VISION_SEARCH_STEP_DEGREES;
-            if (nextAngle > TrackingConfig.SAFE_MAX_DEG) {
-                visionSearchDirection = -1.0;
-                nextAngle = visionSearchTargetDegrees - VISION_SEARCH_STEP_DEGREES;
-            } else if (nextAngle < TrackingConfig.SAFE_MIN_DEG) {
-                visionSearchDirection = 1.0;
-                nextAngle = visionSearchTargetDegrees + VISION_SEARCH_STEP_DEGREES;
-            }
-            visionSearchTargetDegrees = Math.max(TrackingConfig.SAFE_MIN_DEG,
-                    Math.min(TrackingConfig.SAFE_MAX_DEG, nextAngle));
-        }
-        return testTurret.commandTestAngle(visionSearchTargetDegrees, TURRET_TEST_POWER);
-    }
-
-    private void stopShooter() {
+    private void updateShooterAndFeeder() {
         if (shooterMotor != null) {
-            shooterMotor.setVelocity(0.0);
-            shooterMotor.setPower(0.0);
+            shooterMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+            shooterMotor.setVelocity(shooterRunning ? PIDConstants.rpmToTicks(shooterRpm) : 0.0);
+            if (!shooterRunning) {
+                shooterMotor.setPower(0.0);
+            }
         }
-    }
 
-    private boolean commandShooter(double targetFlywheelRpm) {
-        if (shooterMotor == null || !TestShotCalibration.TICKS_PER_FLYWHEEL_REV_CONFIRMED
-                || !Double.isFinite(targetFlywheelRpm) || targetFlywheelRpm <= 0.0) {
-            return false;
-        }
-        shooterMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        shooterMotor.setVelocity(PIDConstants.rpmToTicks(targetFlywheelRpm));
-
-        double measuredFlywheelRpm = Math.abs(shooterMotor.getVelocity())
-                * 60.0 / PIDConstants.TICKS_PER_REVOLUTION;
-        return Math.abs(measuredFlywheelRpm - targetFlywheelRpm)
-                <= SHOOTER_READY_TOLERANCE_RPM;
-    }
-
-    private void setFeedPower(boolean feeding) {
-        if (intakeMotor != null) {
-            intakeMotor.setPower(feeding ? 1.0 : 0.0);
-        }
-        if (transferMotor != null) {
-            transferMotor.setPower(feeding ? 1.0 : 0.0);
-        }
+        boolean feedRequested = gamepad2.right_bumper;
+        boolean feeding = feedRequested && shooterRunning;
+        if (intakeMotor != null) intakeMotor.setPower(feeding ? 1.0 : 0.0);
+        if (transferMotor != null) transferMotor.setPower(feeding ? 1.0 : 0.0);
         if (stopperServo != null) {
             stopperServo.setPosition(feeding ? STOPPER_OPEN_POSITION : STOPPER_CLOSED_POSITION);
         }
     }
 
-    private void stopShotMechanisms() {
-        setFeedPower(false);
-        stopShooter();
-        if (testTurret != null) {
-            testTurret.stop();
+    /**
+     * G1 A requests exactly one Limelight result; stale, invalid, wrong-pipeline, tagless, duplicate,
+     * or out-of-tolerance poses are rejected with a visible reason. The robot stays at its measured
+     * field coordinates and heading—the nearest named tile is only the calibration group label.
+     * A successful capture stores the current target RPM, optional encoder-derived RPM, and the
+     * explicit unset-or-team-provided angle placeholder before waiting for a hit/miss marker.
+     */
+    private void captureTrialAtCurrentPose() {
+        if (pendingTrial != null) {
+            captureStatus = "Mark the pending trial HIT (G1 X) or MISS (G1 B) first.";
+            return;
         }
+        if (vision == null) {
+            captureStatus = "Capture rejected: Limelight is unavailable.";
+            return;
+        }
+
+        LimelightVision.FieldPoseSnapshot pose = vision.getFieldPoseSnapshot();
+        if (!pose.valid) {
+            captureStatus = "Capture rejected: " + pose.failureReason + ".";
+            return;
+        }
+        if (Double.isFinite(lastCapturedFrameTimestamp)
+                && Double.compare(lastCapturedFrameTimestamp, pose.frameTimestamp) == 0) {
+            captureStatus = "Capture rejected: same Limelight frame already captured; wait for a new frame.";
+            return;
+        }
+
+        TestShotCalibration.PositionMatch match =
+                TestShotCalibration.nearestPosition(pose.xInches, pose.yInches);
+        if (match == null) {
+            captureStatus = String.format("Capture rejected: (%.1f, %.1f) in is outside %.1f in "
+                            + "of every tile center.", pose.xInches, pose.yInches,
+                    TestShotCalibration.POSITION_MATCH_TOLERANCE_INCHES);
+            return;
+        }
+
+        double actualRpm = measuredShooterRpm();
+        double angle = TestShotCalibration.shootingAngleDegrees(match.position.tile);
+        Trial trial = new Trial(nextTrialNumber++, match.position.tile, pose,
+                shooterRpm, actualRpm, angle);
+        List<Trial> tileTrials = trialsByTile.get(trial.tile);
+        if (tileTrials == null) {
+            captureStatus = "Capture rejected: tile trial storage is unavailable.";
+            return;
+        }
+        tileTrials.add(trial);
+        pendingTrial = trial;
+        lastCapturedFrameTimestamp = pose.frameTimestamp;
+        captureStatus = String.format("Captured #%d at %s (%.1f in from center); mark HIT or MISS.",
+                trial.number, trial.tile, match.distanceInches);
+        Log.i(TAG, "CAPTURE " + trial.record());
     }
 
-    private void updateTestTelemetry(Pose2d robotPose, LimelightVision.TargetReading target,
-                                     ShotSolution solution, boolean shooterRequested,
-                                     boolean turretAtTarget, boolean shooterAtSpeed, boolean feeding,
-                                     boolean searchingForTarget) {
+    /**
+     * G1 X/B can only resolve the one trial captured through G1 A; a marker without that pending
+     * snapshot is ignored and reported. Final records are emitted to Logcat with the tile label so
+     * the operator can keep the session grouped by position when reviewing or exporting results.
+     */
+    private void markPendingTrial(String outcome) {
+        if (pendingTrial == null) {
+            captureStatus = "No pending trial; press G1 A and capture a valid tile pose first.";
+            return;
+        }
+        pendingTrial.outcome = outcome;
+        captureStatus = String.format("Trial #%d marked %s at %s.",
+                pendingTrial.number, outcome, pendingTrial.tile);
+        Log.i(TAG, "RESULT " + pendingTrial.record());
+        pendingTrial = null;
+    }
+
+    private double measuredShooterRpm() {
+        if (shooterMotor == null || !Double.isFinite(PIDConstants.TICKS_PER_REVOLUTION)
+                || PIDConstants.TICKS_PER_REVOLUTION <= 0.0) {
+            return Double.NaN;
+        }
+        double rpm = Math.abs(shooterMotor.getVelocity()) * 60.0
+                / PIDConstants.TICKS_PER_REVOLUTION;
+        return Double.isFinite(rpm) ? rpm : Double.NaN;
+    }
+
+    private void updateCalibrationTelemetry() {
         telemetry.clearAll();
-        telemetry.addLine("CHASSIS DRIVE DISABLED — test shot outputs are gated");
-        telemetry.addData("Actuator test enabled", ENABLE_ACTUATOR_TEST);
-        telemetry.addData("Shot requested", shooterRequested);
-        telemetry.addData("Feed", feeding ? "FEEDING" : "Stopped (hold G2 right bumper when ready)");
-        telemetry.addData("Vision search", searchingForTarget ? "Scanning in 5-degree steps"
-                : searchWhenTargetMissing() && shooterRequested && !target.valid
-                ? "Unavailable — verify turret calibration and safe travel" : "Inactive");
-        vision.addTelemetry(telemetry);
-        telemetry.addData("Pose source", "GoBilda Pinpoint via Road Runner");
-        telemetry.addData("Configured start x / y", "%.1f / %.1f in",
-                START_FIELD_X_INCHES, START_FIELD_Y_INCHES);
-        telemetry.addData("Configured start heading", "%.1f deg", START_HEADING_DEGREES);
-        telemetry.addData("Camera mount XYZ (in)", "%.1f / %.1f / %.1f",
-                CAMERA_FORWARD_OFFSET_INCHES, CAMERA_LEFT_OFFSET_INCHES, CAMERA_HEIGHT_INCHES);
-        telemetry.addData("Camera mount yaw / pitch", "%.1f / %.1f deg",
-                CAMERA_YAW_OFFSET_DEGREES, CAMERA_PITCH_DEGREES);
-        telemetry.addData("Robot x / y", "%.1f / %.1f in",
-                robotPose.position.x, robotPose.position.y);
-        telemetry.addData("Robot heading", "%.1f deg",
-                Math.toDegrees(robotPose.heading.toDouble()));
-
-        if (target != null && target.valid) {
-            telemetry.addData("Accepted tag ID", target.fiducialId);
-            telemetry.addData("Camera-to-tag range", "%.3f m (%.1f in)",
-                    target.cameraRangeMeters, target.cameraRangeMeters * 39.37007874);
-            telemetry.addData("Frame timestamp", "%.3f", target.frameTimestamp);
+        telemetry.addLine("Manual-drive shooter calibration | pose read only on G1 A edge");
+        telemetry.addData("Capture / result", captureStatus);
+        telemetry.addData("Pending trial", pendingTrial == null ? "None"
+                : String.format("#%d at %s; mark X=HIT / B=MISS", pendingTrial.number, pendingTrial.tile));
+        telemetry.addData("Shooter", shooterRunning ? "ON" : "OFF");
+        telemetry.addData("Target RPM", "%.0f (D-pad +/- %.0f)", shooterRpm, SHOOTER_RPM_STEP);
+        double measured = measuredShooterRpm();
+        telemetry.addData("Encoder-derived actual RPM", Double.isFinite(measured)
+                ? String.format("%.0f", measured) : "Unavailable");
+        telemetry.addData("Feeder", gamepad2.right_bumper && shooterRunning ? "FEEDING"
+                : gamepad2.right_bumper ? "Blocked until shooter is ON" : "Stopped");
+        telemetry.addData("Tile match tolerance", "%.1f in", TestShotCalibration.POSITION_MATCH_TOLERANCE_INCHES);
+        telemetry.addLine("Angles: teammate data pending; no turret motion or angle command.");
+        if (vision != null) {
+            vision.addTelemetry(telemetry);
         }
 
-        if (solution.valid) {
-            telemetry.addData("Calibrated flywheel target", "%.0f RPM", solution.flywheelRpm);
-            telemetry.addData("Calibrated turret target", "%.1f deg from INIT encoder zero",
-                    solution.turretDegrees);
-        } else {
-            telemetry.addLine("No shot setpoint: fresh tag/range must be inside the calibration table.");
+        /* Tile rows summarize only completed HIT/MISS trials. Recommendations intentionally remain
+         * unavailable until at least two RPM settings each have repeated trials, preventing a lone
+         * outcome from being presented as an optimum. Full captured records are also sent to Logcat. */
+        for (TestShotCalibration.FieldPosition position : TestShotCalibration.POSITIONS) {
+            List<Trial> tileTrials = trialsByTile.get(position.tile);
+            int hits = 0;
+            int misses = 0;
+            int pending = 0;
+            TreeMap<Double, RpmStats> byRpm = new TreeMap<>();
+            if (tileTrials != null) {
+                for (Trial trial : tileTrials) {
+                    if ("PENDING".equals(trial.outcome)) {
+                        pending++;
+                        continue;
+                    }
+                    RpmStats stats = byRpm.get(trial.targetRpm);
+                    if (stats == null) {
+                        stats = new RpmStats();
+                        byRpm.put(trial.targetRpm, stats);
+                    }
+                    stats.shots++;
+                    if ("HIT".equals(trial.outcome)) {
+                        hits++;
+                        stats.hits++;
+                    } else {
+                        misses++;
+                    }
+                }
+            }
+            telemetry.addData(position.tile,
+                    String.format("%d hit / %d miss / %d pending | %s", hits, misses, pending,
+                            provisionalRecommendation(byRpm)));
         }
-        telemetry.addData("Encoder ratio confirmed", TestShotCalibration.TICKS_PER_FLYWHEEL_REV_CONFIRMED);
-        telemetry.addData("Turret scale confirmed", TestShotCalibration.TURRET_ENCODER_SCALE_CONFIRMED);
-        telemetry.addData("Turret reached target", turretAtTarget);
-        telemetry.addData("Shooter at speed", shooterAtSpeed);
-        if (shooterMotor != null && TestShotCalibration.TICKS_PER_FLYWHEEL_REV_CONFIRMED) {
-            double measuredRpm = Math.abs(shooterMotor.getVelocity())
-                    * 60.0 / PIDConstants.TICKS_PER_REVOLUTION;
-            telemetry.addData("Measured flywheel RPM", "%.0f", measuredRpm);
-        } else if (shooterMotor != null) {
-            telemetry.addData("Shooter encoder", "%.1f ticks/s (RPM conversion unconfirmed)",
-                    shooterMotor.getVelocity());
-        } else {
-            telemetry.addLine("Shooter motor unavailable in hardware configuration.");
-        }
-        if (testTurret != null) {
-            telemetry.addData("Turret encoder angle", "%.1f deg from INIT zero",
-                    testTurret.getTestAngleDegrees());
-        }
-        telemetry.addLine("Tag range is camera-to-tag range, not a field-map distance.");
+        telemetry.addLine("Session records are grouped by tile in Logcat tag ShotCalibration.");
         telemetry.update();
     }
 
-    private void safeStopActuators(boolean hardwareReady) {
-        if (!hardwareReady) {
-            return;
+    private String provisionalRecommendation(TreeMap<Double, RpmStats> byRpm) {
+        if (byRpm.size() < 2) {
+            return "Provisional RPM: collect repeated results at 2+ RPM settings";
         }
-        stopShotMechanisms();
+        for (RpmStats stats : byRpm.values()) {
+            if (stats.shots < 2) {
+                return "Provisional RPM: repeat each tested RPM (>=2 trials/settings)";
+            }
+        }
+
+        double bestRate = -1.0;
+        List<Double> leaders = new ArrayList<>();
+        StringBuilder rates = new StringBuilder();
+        for (Map.Entry<Double, RpmStats> entry : byRpm.entrySet()) {
+            double rate = (double) entry.getValue().hits / entry.getValue().shots;
+            if (rates.length() > 0) rates.append(", ");
+            rates.append(String.format("%.0f RPM %.0f%% (%d/%d)", entry.getKey(), rate * 100.0,
+                    entry.getValue().hits, entry.getValue().shots));
+            if (rate > bestRate) {
+                bestRate = rate;
+                leaders.clear();
+                leaders.add(entry.getKey());
+            } else if (Double.compare(rate, bestRate) == 0) {
+                leaders.add(entry.getKey());
+            }
+        }
+        StringBuilder recommendation = new StringBuilder("Provisional leader: ");
+        for (int i = 0; i < leaders.size(); i++) {
+            if (i > 0) recommendation.append(" / ");
+            recommendation.append(String.format("%.0f RPM", leaders.get(i)));
+        }
+        recommendation.append(" | ").append(rates);
+        return recommendation.toString();
+    }
+
+    private void safeStopActuators() {
         if (drive != null) {
             drive.leftFront.setPower(0.0);
             drive.rightFront.setPower(0.0);
             drive.leftBack.setPower(0.0);
             drive.rightBack.setPower(0.0);
         }
-        if (turretMotor != null) {
-            turretMotor.setPower(0.0);
+        if (shooterMotor != null) {
+            shooterMotor.setVelocity(0.0);
+            shooterMotor.setPower(0.0);
         }
-        if (stopperServo != null) {
-            stopperServo.setPosition(STOPPER_CLOSED_POSITION);
+        if (intakeMotor != null) intakeMotor.setPower(0.0);
+        if (transferMotor != null) transferMotor.setPower(0.0);
+        if (turretMotor != null) turretMotor.setPower(0.0);
+        if (stopperServo != null) stopperServo.setPosition(STOPPER_CLOSED_POSITION);
+    }
+
+    private void stopShotMechanisms() {
+        if (shooterMotor != null) {
+            shooterMotor.setVelocity(0.0);
+            shooterMotor.setPower(0.0);
         }
+        if (intakeMotor != null) intakeMotor.setPower(0.0);
+        if (transferMotor != null) transferMotor.setPower(0.0);
+        if (turretMotor != null) turretMotor.setPower(0.0);
+        if (stopperServo != null) stopperServo.setPosition(STOPPER_CLOSED_POSITION);
     }
 }
