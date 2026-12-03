@@ -62,7 +62,7 @@ public abstract class InitOpMode extends LinearOpMode {
     private static final int TURRET_MAX_TICKS_PER_SECOND = (int) Math.floor(
             TURRET_SPEED_FRACTION * MOTOR_OUTPUT_RPM * MOTOR_OUTPUT_TICKS_PER_REV / 60.0);
     private static final double TURRET_DEADBAND_DEGREES = 1.0;
-    private static final double TURRET_TRAVEL_LIMIT_DEGREES = 135.0;
+    private static final double TURRET_TRAVEL_LIMIT_DEGREES = 180.0;
     private static final int TURRET_POSITION_TOLERANCE_TICKS = 1;
     // Leave room for the hub's position tolerance inside the travel limit in both directions.
     private static final int TURRET_MAX_TARGET_TICKS =
@@ -239,15 +239,33 @@ public abstract class InitOpMode extends LinearOpMode {
         sampleTurretEncoder();
     }
 
+    protected boolean isTurretHomed() {
+        return turretZeroedAtMagnet;
+    }
+
+    protected void setTurretPositionDegrees(double clockwiseDegrees) {
+        if (turretZeroedAtMagnet) {
+            commandTurretPosition(boundTurretTarget(clockwiseDegrees * TURRET_TICKS_PER_DEGREE));
+        }
+    }
+
+    protected LLResult getFreshLimelightResult() {
+        LLResult result = limelight == null ? null : limelight.getLatestResult();
+        if (result == null || result.getPipelineIndex() != requestedPipeline) {
+            return null;
+        }
+        long ageMs = result.getStaleness();
+        return ageMs >= 0 && ageMs <= MAX_RESULT_AGE_MS ? result : null;
+    }
+
     protected void updateTurretTracking() {
         int currentTicks = sampleTurretEncoder();
         telemetry.addData("Turret encoder (ticks)", currentTicks);
         addLimelightPipelineTelemetry();
         FiducialResult target = null;
         StringBuilder tagIds = new StringBuilder();
-        LLResult result = limelight == null ? null : limelight.getLatestResult();
-        if (result != null && result.isValid() && result.getStaleness() <= MAX_RESULT_AGE_MS
-                && result.getPipelineIndex() == requestedPipeline) {
+        LLResult result = getFreshLimelightResult();
+        if (result != null && result.isValid()) {
             for (FiducialResult tag : result.getFiducialResults()) {
                 int id = tag.getFiducialId();
                 if (!isHiveTag(id)) {
@@ -360,15 +378,23 @@ public abstract class InitOpMode extends LinearOpMode {
             stopTurretMotor();
             return;
         }
-        int targetTicks = (int) Math.round(Range.clip(requestedTicks,
-                -TURRET_MAX_TARGET_TICKS, TURRET_MAX_TARGET_TICKS));
+        int targetTicks = boundTurretTarget(requestedTicks);
         if (targetTicks == currentTicks) {
             stopTurretMotor();
             telemetry.addData("Turret", "Travel limit reached");
             return;
         }
 
-        // The bounded position controls direction and limits travel even between driver loops.
+        commandTurretPosition(targetTicks);
+    }
+
+    private int boundTurretTarget(double requestedTicks) {
+        return (int) Math.round(Range.clip(requestedTicks,
+                -TURRET_MAX_TARGET_TICKS, TURRET_MAX_TARGET_TICKS));
+    }
+
+    private void commandTurretPosition(int targetTicks) {
+        // The bounded position controls direction and limits travel between OpMode loops.
         turretVelocityCommanded = true;
         turretMotor.setTargetPosition(targetTicks);
         turretMotor.setVelocity(TURRET_MAX_TICKS_PER_SECOND);
@@ -395,7 +421,7 @@ public abstract class InitOpMode extends LinearOpMode {
         }
     }
 
-    private boolean isHiveTag(int id) {
+    protected boolean isHiveTag(int id) {
         switch (requestedPipeline) {
             case PIPE_ANY_HIVE:
                 return true;
