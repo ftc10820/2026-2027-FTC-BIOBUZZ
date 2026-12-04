@@ -71,6 +71,10 @@ public abstract class InitOpMode extends LinearOpMode {
     // TeleOp backup when the turret was not zeroed: the gamepad 2 left stick turns it this fast at most.
     private static final double TURRET_MANUAL_MAX_DEGREES_PER_SECOND = 20.0;
     private static final double TURRET_MANUAL_STICK_DEADBAND = 0.1;
+    // TeleOp manual aiming (G2 B): the G2 left stick turns the zeroed turret this fast at most.
+    private static final double TURRET_MANUAL_AIM_MAX_DEGREES_PER_SECOND = 90.0;
+    // TeleOp: passing the magnet re-zeroes the turret unless the encoder is already this close to zero.
+    private static final double TURRET_REZERO_TOLERANCE_DEGREES = 1.0;
     // Leave room for the hub's position tolerance inside the travel limit in both directions.
     private static final int TURRET_MAX_TARGET_TICKS =
             (int) Math.floor(TURRET_TRAVEL_LIMIT_DEGREES * TURRET_TICKS_PER_DEGREE)
@@ -86,11 +90,18 @@ public abstract class InitOpMode extends LinearOpMode {
     private ScheduledExecutorService limelightStatusPoller;
     private volatile int runningLimelightPipeline = PIPELINE_UNAVAILABLE;
     private int trackedTagId = -1;
+    private double hiveDistanceMeters = Double.NaN;
     private final NavigableMap<Long, Integer> turretEncoderHistory = new TreeMap<>();
     private double lastTurretFrameTimestamp = Double.NaN;
     private long lastTurretFrameReceivedNanos;
     private boolean turretVelocityCommanded;
     private boolean turretManualControl;
+    private boolean turretAutoTracking = true;
+    private boolean turretManualAimMoving;
+    // Starts true so a turret already on the magnet at start does not count as just reaching it.
+    private boolean turretSwitchWasPressed = true;
+    private int turretRezeroCount;
+    private double lastTurretRezeroDegrees = Double.NaN;
     private int turretReturnTargetTicks;
     protected Servo flowerRampServo;
     protected Servo stopperServo;
@@ -363,8 +374,80 @@ public abstract class InitOpMode extends LinearOpMode {
         telemetry.addData("Tracking tag", target == null ? "None" : String.valueOf(trackedTagId));
         addTagAngleTelemetry("tx (deg)", tx);
         addTagAngleTelemetry("ty (deg)", ty);
-        addTagDistanceTelemetry(target);
-        commandTurret(result, tx, currentTicks);
+        hiveDistanceMeters = tagDistanceMeters(target);
+        addTagDistanceTelemetry(hiveDistanceMeters);
+        // In manual aiming the tag is still read (for the distance), but the stick moves the turret.
+        if (turretAutoTracking) {
+            commandTurret(result, tx, currentTicks);
+        }
+    }
+
+    /** TeleOp: true lets the Limelight aim the turret; false hands it to updateTurretManualAim(). */
+    protected void setTurretAutoTracking(boolean autoTracking) {
+        if (autoTracking == turretAutoTracking) {
+            return;
+        }
+        turretAutoTracking = autoTracking;
+        turretManualAimMoving = false;
+        stopTurretMotor();
+    }
+
+    protected boolean isTurretAutoTracking() {
+        return turretAutoTracking;
+    }
+
+    /**
+     * TeleOp manual aiming for a zeroed turret: the stick turns it (right = clockwise) no farther than the
+     * travel limits, and it holds where it is when the stick is released. Does nothing while auto tracking,
+     * or before the turret is zeroed (updateTurretManualBackup() handles that case).
+     */
+    protected void updateTurretManualAim(double stickX) {
+        if (turretAutoTracking || !turretZeroedAtMagnet) {
+            return;
+        }
+        double stick = Math.abs(stickX) < TURRET_MANUAL_STICK_DEADBAND ? 0.0 : Range.clip(stickX, -1.0, 1.0);
+        if (stick != 0.0) {
+            // Head for the travel limit in the stick's direction at a speed set by the stick.
+            turretMotor.setTargetPosition(stick > 0.0 ? TURRET_MAX_TARGET_TICKS : -TURRET_MAX_TARGET_TICKS);
+            turretMotor.setVelocity(Math.abs(stick) * TURRET_MANUAL_AIM_MAX_DEGREES_PER_SECOND
+                    * TURRET_TICKS_PER_DEGREE);
+            turretVelocityCommanded = true;
+            turretManualAimMoving = true;
+        } else if (turretManualAimMoving) {
+            // Stick released: hold the turret where it is.
+            commandTurretPosition(boundTurretTarget(turretMotor.getCurrentPosition()));
+            turretManualAimMoving = false;
+        }
+    }
+
+    /**
+     * TeleOp: call every loop. Each time the turret swings onto the magnet switch, that spot becomes the
+     * new zero, so encoder drift cannot build up during the match. Skipped when the encoder already reads
+     * within TURRET_REZERO_TOLERANCE_DEGREES of zero there, to avoid stopping the turret for nothing.
+     */
+    protected void updateTurretMagnetRezero() {
+        boolean pressed = turretLimitSwitch.isPressed();
+        boolean justReachedMagnet = pressed && !turretSwitchWasPressed;
+        turretSwitchWasPressed = pressed;
+        if (justReachedMagnet && turretZeroedAtMagnet) {
+            int oldTicks = turretMotor.getCurrentPosition();
+            if (Math.abs(oldTicks) > TURRET_REZERO_TOLERANCE_DEGREES * TURRET_TICKS_PER_DEGREE) {
+                // Move the saved encoder samples onto the new zero so Limelight tracking stays smooth.
+                for (Map.Entry<Long, Integer> sample : turretEncoderHistory.entrySet()) {
+                    sample.setValue(sample.getValue() - oldTicks);
+                }
+                resetTurretEncoderAtMagnet();
+                turretVelocityCommanded = false;
+                turretRezeroCount++;
+                lastTurretRezeroDegrees = oldTicks / TURRET_TICKS_PER_DEGREE;
+            }
+        }
+        if (turretRezeroCount == 0) {
+            telemetry.addData("Turret magnet re-zeros", "0");
+        } else {
+            telemetry.addData("Turret magnet re-zeros", "%d (last was off by %.1f deg)",
+                    turretRezeroCount, lastTurretRezeroDegrees);
+        }
     }
 
     private int sampleTurretEncoder() {
@@ -508,17 +591,32 @@ public abstract class InitOpMode extends LinearOpMode {
         }
     }
 
-    private void addTagDistanceTelemetry(FiducialResult target) {
+    /**
+     * Camera-to-tag distance in meters to the hive tag the turret tracked on the last
+     * updateTurretTracking() call, or NaN if no hive tag was in view.
+     */
+    protected double getHiveDistanceMeters() {
+        return hiveDistanceMeters;
+    }
+
+    private static double tagDistanceMeters(FiducialResult target) {
         Pose3D tagPose = target == null ? null : target.getTargetPoseCameraSpace();
         if (tagPose != null) {
             Position offset = tagPose.getPosition().toUnit(DistanceUnit.METER);
             double distance = Math.hypot(Math.hypot(offset.x, offset.y), offset.z);
             if (Double.isFinite(distance) && distance > 0.0) {
-                telemetry.addData("Camera-to-tag distance (m)", "%.2f", distance);
-                return;
+                return distance;
             }
         }
-        telemetry.addData("Camera-to-tag distance (m)", "Unavailable");
+        return Double.NaN;
+    }
+
+    private void addTagDistanceTelemetry(double distance) {
+        if (Double.isFinite(distance)) {
+            telemetry.addData("Camera-to-tag distance (m)", "%.2f", distance);
+        } else {
+            telemetry.addData("Camera-to-tag distance (m)", "Unavailable");
+        }
     }
 
     private void addLimelightPipelineTelemetry() {
