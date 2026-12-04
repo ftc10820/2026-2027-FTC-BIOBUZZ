@@ -18,19 +18,23 @@ public class AutoRedGarden extends RedAutoOpMode {
     // The robot faces -X here, so its forward is -X and its left is -Y.
     // Was (-60, -25): 2 in further forward and 4 in further left.
     private static final Vector2d SECOND_FLOWER_PICKUP = new Vector2d(-62, -29);
-    // The flower ramp lowers here, before the robot drives into the second flower.
+    // The second shot happens here, in line with and in front of the second flower.
     private static final Vector2d SECOND_FLOWER_STAGING = new Vector2d(-45, -25);
+    // After that shot the robot backs up 6 in (+X, since it faces -X) and lowers the ramp here.
+    private static final Vector2d SECOND_FLOWER_RAMP_DOWN = new Vector2d(-39, -25);
     // Was (-60, -55), straight left: now a slight diagonal back from the wall, 5 in further left.
     private static final Vector2d PARK_POSITION = new Vector2d(-55, -60);
 
     // Use the encoder direction that points the turret toward the hive from the garden start.
     private static final double FIRST_TURRET_DEGREES = -80.0;
     private static final double SECOND_TURRET_DEGREES = -170.0;
-    // One flywheel speed for every shot; it is set once and held until the park.
-    private static final double SHOT_RPM = 1850.0;
+    // Flywheel speed for each shot.
+    private static final double PRELOAD_RPM = 1800.0;
+    private static final double SECOND_SHOT_RPM = 1700.0;
+    private static final double FLOWER_SHOT_RPM = 1800.0;
     private static final double SPIN_UP_SECONDS = 3.0;
     private static final double FLOWER_INTAKE_SECONDS = 1.5;
-    // Shoots the first flower's balls and the second flower's balls in one continuous feed.
+    // Shoots the second flower's balls while intaking them.
     private static final double FINAL_SHOT_SECONDS = 6.0;
     private static final double PARK_MAX_WHEEL_SPEED = 80.0;
     private static final ProfileAccelConstraint PARK_ACCEL = new ProfileAccelConstraint(-60.0, 80.0);
@@ -49,7 +53,7 @@ public class AutoRedGarden extends RedAutoOpMode {
         return addShot(autoActionBuilder(START_POSE)
                 .stopAndAdd(() -> {
                     setTurretPositionDegrees(FIRST_TURRET_DEGREES);
-                    setShooterRpm(SHOT_RPM);
+                    setShooterRpm(PRELOAD_RPM);
                 })
                 .waitSeconds(SPIN_UP_SECONDS), true, 3.0)
                 .build();
@@ -57,7 +61,11 @@ public class AutoRedGarden extends RedAutoOpMode {
 
     private Action buildRoute() {
         TrajectoryActionBuilder pickup = autoActionBuilder(START_POSE)
-                .stopAndAdd(() -> flowerRampServo.setPosition(FLOWER_RAMP_DOWN))
+                .stopAndAdd(() -> {
+                    flowerRampServo.setPosition(FLOWER_RAMP_DOWN);
+                    // Change speed early so the flywheel has the whole drive to settle at 1700.
+                    setShooterRpm(SECOND_SHOT_RPM);
+                })
                 .strafeToConstantHeading(new Vector2d(FIRST_FLOWER_PICKUP.x, -45))
                 .stopAndAdd(() -> {
                     setGateOpen(false);
@@ -66,16 +74,20 @@ public class AutoRedGarden extends RedAutoOpMode {
                 .strafeToConstantHeading(FIRST_FLOWER_PICKUP)
                 .waitSeconds(FLOWER_INTAKE_SECONDS);
 
-        return pickup
+        TrajectoryActionBuilder toSecondShot = pickup
                 .stopAndAdd(() -> intakeMotor.setPower(0.0))
                 .strafeToConstantHeading(FIRST_FLOWER_EXIT)
                 .stopAndAdd(() -> flowerRampServo.setPosition(FLOWER_RAMP_UP))
                 .turn(CLOCKWISE_QUARTER_TURN)
                 .strafeToConstantHeading(new Vector2d(-55, -45))
                 .stopAndAdd(() -> setTurretPositionDegrees(SECOND_TURRET_DEGREES))
-                // Skip the separate second shot: go straight to the flower and shoot everything.
-                .strafeToConstantHeading(SECOND_FLOWER_STAGING)
-                // Lower the ramp early so it is down by the time the robot reaches the flower.
+                .strafeToConstantHeading(SECOND_FLOWER_STAGING);
+
+        // Second shot: the first flower's balls, from in front of the second flower.
+        return addShot(toSecondShot, true)
+                .stopAndAdd(() -> setShooterRpm(FLOWER_SHOT_RPM))
+                // Back up, lower the ramp, then drive forward into the flower.
+                .strafeToConstantHeading(SECOND_FLOWER_RAMP_DOWN)
                 .stopAndAdd(() -> flowerRampServo.setPosition(FLOWER_RAMP_DOWN))
                 .strafeToConstantHeading(SECOND_FLOWER_PICKUP)
                 // Start shooting and intaking together on arrival so held balls leave as new ones come in.
