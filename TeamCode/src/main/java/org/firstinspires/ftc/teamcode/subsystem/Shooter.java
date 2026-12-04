@@ -23,9 +23,9 @@ public class Shooter {
     // 28 motor encoder ticks per motor turn * 2 motor turns per flywheel turn.
     public static double TICKS_PER_FLYWHEEL_REV = 56.0;
 
-    // Feedforward. Starting guess: a 6000 RPM motor geared 2:1 reaches ~3000 flywheel RPM at full power.
-    public static double KS = 0.0;            // power needed just to start the flywheel turning
-    public static double KV = 1.0 / 3000.0;   // power per flywheel RPM
+    // Feedforward, measured with the Shooter PIDF Tuner in open-loop mode.
+    public static double KS = 0.09;           // power needed just to start the flywheel turning
+    public static double KV = 0.00041;        // power per flywheel RPM (measured at 0.6, 0.8 and 1.0 power)
 
     // Feedback on the RPM error (target - measured).
     public static double KP = 0.002;          // power per RPM of error
@@ -35,7 +35,7 @@ public class Shooter {
     public static double I_MAX_POWER = 0.1;   // most power the integral term may add or remove
 
     // Run at full power while the flywheel is more than this far below target.
-    public static double FULL_POWER_BELOW_RPM = 150.0;
+    public static double FULL_POWER_BELOW_RPM = 100.0;
     // Lowest power while running. 0 lets the flywheel coast down when it is above target.
     public static double MIN_POWER = 0.0;
 
