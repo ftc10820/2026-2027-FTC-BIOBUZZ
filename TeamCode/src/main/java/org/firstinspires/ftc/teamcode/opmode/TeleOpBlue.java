@@ -32,7 +32,6 @@ package org.firstinspires.ftc.teamcode.opmode;
 import com.acmerobotics.roadrunner.PoseVelocity2d;
 import com.acmerobotics.roadrunner.Vector2d;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
-import com.qualcomm.robotcore.hardware.DcMotor;
 
 // Drive loop copied from the FTC SDK sample BasicOmniOpMode_Linear.
 // Uses our shared hardware initialization and adds intake, shooter, transfer, and flower ramp controls.
@@ -50,9 +49,6 @@ public class TeleOpBlue extends InitOpMode {
     }
 
     private void runDriverControls() {
-        if (shooterMotor != null) {
-            shooterMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        }
         boolean shooterRunning = false;
         double shooterRpm = SHOOTER_START_RPM;
         boolean dpadUpWasPressed = false;
@@ -69,9 +65,14 @@ public class TeleOpBlue extends InitOpMode {
             return;
         }
 
+        int opModeCtr = 0 ;
         while (opModeIsActive()) {
             try {
                 double max;
+                opModeCtr++ ;
+                //telemetry.clearAll();
+                //telemetry.addData("Testing OpMode loop", "Counter " + opModeCtr);
+                //telemetry.update();
 
                 // POV Mode uses left joystick to go forward & strafe, and right joystick to rotate.
                 double axial = -gamepad1.left_stick_y;  // Note: pushing stick forward gives negative value
@@ -100,6 +101,7 @@ public class TeleOpBlue extends InitOpMode {
                 if (rightBumperPressed && !rightBumperWasPressed) {
                     shooterRunning = !shooterRunning;
                 }
+
                 rightBumperWasPressed = rightBumperPressed;
 
                 // Controller 2 changes shooter RPM by 50 once per D-pad press.
@@ -115,10 +117,9 @@ public class TeleOpBlue extends InitOpMode {
                 dpadDownWasPressed = dpadDownPressed;
 
                 transferMotor.setPower(shooterRunning ? 1.0 : 0.0);
-                if (shooterMotor != null) {
-                    // 28 motor encoder ticks/rev * 2 motor turns per shooter turn = 56.
-                    shooterMotor.setVelocity(shooterRunning ? shooterRpm * 56.0 / 60.0 : 0.0);
-                }
+                // The custom PIDF must run every loop to hold and recover flywheel speed.
+                shooter.setTargetRpm(shooterRunning ? shooterRpm : 0.0);
+                shooter.update();
 
                 // Toggle the stopper once per gamepad 2 Y press, independently of the shooter.
                 boolean yPressed = gamepad2.y;
@@ -156,9 +157,7 @@ public class TeleOpBlue extends InitOpMode {
         intakeMotor.setPower(0.0);
         stopperServo.setPosition(STOPPER_CLOSED_POSITION);
         transferMotor.setPower(0.0);
-        if (shooterMotor != null) {
-            shooterMotor.setVelocity(0.0);
-        }
+        shooter.stop();
     }
 
     private void addShooterTelemetry(boolean shooterRunning, double shooterRpm) {
@@ -168,8 +167,12 @@ public class TeleOpBlue extends InitOpMode {
                 shooterRunning ? shooterRpm : 0.0);
         telemetry.addData("G2 shooter D-pad", "up=%s down=%s",
                 gamepad2.dpad_up, gamepad2.dpad_down);
-        if (shooterMotor != null) {
-            telemetry.addData("Shooter RPM", "%.0f", shooterMotor.getVelocity() * 60.0 / 56.0);
+        if (shooter.isConnected()) {
+            telemetry.addData("Shooter RPM", "%.0f", shooter.getRpm());
+            telemetry.addData("Shooter ready", shooter.isReady() ? "YES" : "no");
+            telemetry.addData("Shooter power / battery", "%.2f / %.1f V",
+                    shooter.getPower(), shooter.getBatteryVoltage());
+            telemetry.addData("Loop time (ms)", "%.0f", shooter.getLoopMs());
         } else {
             telemetry.addData("Shooter RPM", "Unavailable");
         }

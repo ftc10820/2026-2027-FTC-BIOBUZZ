@@ -18,6 +18,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
 import org.firstinspires.ftc.robotcore.external.navigation.Position;
 import org.firstinspires.ftc.teamcode.MecanumDrive;
+import org.firstinspires.ftc.teamcode.subsystem.Shooter;
 // import org.firstinspires.ftc.teamcode.PIDConstants;
 
 import java.io.PrintWriter;
@@ -93,6 +94,8 @@ public abstract class InitOpMode extends LinearOpMode {
 
     // Optional until installed and configured. Check for null before using it.
     protected DcMotorEx shooterMotor;
+    // Never null; it does nothing when shooterMotor is missing. Call shooter.update() every loop.
+    protected Shooter shooter;
 
 
     public void handleExpection(Exception e){
@@ -136,14 +139,9 @@ public abstract class InitOpMode extends LinearOpMode {
         flowerRampServo.setPosition(0.5);
 
         shooterMotor = (DcMotorEx) hardwareMap.tryGet(DcMotorEx.class, "shooterMotor");
-        if (shooterMotor != null) {
-            shooterMotor.setPower(0.0);
-            // Preserve encoder velocity control for PID tuning and TeleOp speed adjustment.
-            shooterMotor.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
-            // Incoming PIDF override disabled to preserve the working shooter settings.
-            // shooterMotor.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER,new PIDFCoefficients(PIDConstants.KP,PIDConstants.KI,PIDConstants.KD,PIDConstants.KF));
-            shooterMotor.setVelocity(0.0);
-        } else {
+        // The custom PIDF in Shooter sets the motor's mode and power from here on.
+        shooter = new Shooter(shooterMotor, drive.voltageSensor);
+        if (shooterMotor == null) {
             telemetry.addLine("Shooter motor failed to initialized");
         }
 

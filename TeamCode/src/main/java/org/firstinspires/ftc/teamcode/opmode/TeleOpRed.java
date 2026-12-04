@@ -49,9 +49,6 @@ public class TeleOpRed extends InitOpMode {
     }
 
     private void runDriverControls() {
-        //if (shooterMotor != null) {
-        //    shooterMotor.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
-        //}
         boolean shooterRunning = false;
         double shooterRpm = SHOOTER_START_RPM;
         boolean dpadUpWasPressed = false;
@@ -61,7 +58,6 @@ public class TeleOpRed extends InitOpMode {
         boolean rightBumperWasPressed = false;
         boolean flowerRampAtPositionHalf = true;
         boolean leftBumperWasPressed = false;
-        boolean setVelocityTrigger = false;
 
         waitForTurretZeroAtMagnet();
         waitForStart();
@@ -104,7 +100,6 @@ public class TeleOpRed extends InitOpMode {
                 boolean rightBumperPressed = gamepad1.right_bumper;
                 if (rightBumperPressed && !rightBumperWasPressed) {
                     shooterRunning = !shooterRunning;
-                    setVelocityTrigger = true ;
                 }
 
                 rightBumperWasPressed = rightBumperPressed;
@@ -114,22 +109,17 @@ public class TeleOpRed extends InitOpMode {
                 boolean dpadDownPressed = gamepad2.dpad_down;
                 if (dpadUpPressed && !dpadUpWasPressed) {
                     shooterRpm += SHOOTER_RPM_STEP;
-                    setVelocityTrigger = true;
                 }
                 if (dpadDownPressed && !dpadDownWasPressed) {
                     shooterRpm = Math.max(SHOOTER_MIN_RPM, shooterRpm - SHOOTER_RPM_STEP);
-                    setVelocityTrigger = true;
                 }
                 dpadUpWasPressed = dpadUpPressed;
                 dpadDownWasPressed = dpadDownPressed;
 
                 transferMotor.setPower(shooterRunning ? 1.0 : 0.0);
-                if ((shooterMotor != null) && (setVelocityTrigger)) {
-                    // 28 motor encoder ticks/rev * 2 motor turns per shooter turn = 56.
-                    shooterMotor.setVelocity(shooterRunning ? shooterRpm * 56.0 / 60.0 : 0.0);
-                    //shooterMotor.setVelocity(shooterRunning?1000:0);
-                    setVelocityTrigger = false ;
-                }
+                // The custom PIDF must run every loop to hold and recover flywheel speed.
+                shooter.setTargetRpm(shooterRunning ? shooterRpm : 0.0);
+                shooter.update();
 
                 // Toggle the stopper once per gamepad 2 Y press, independently of the shooter.
                 boolean yPressed = gamepad2.y;
@@ -167,9 +157,7 @@ public class TeleOpRed extends InitOpMode {
         intakeMotor.setPower(0.0);
         stopperServo.setPosition(STOPPER_CLOSED_POSITION);
         transferMotor.setPower(0.0);
-        if (shooterMotor != null) {
-            shooterMotor.setVelocity(0.0);
-        }
+        shooter.stop();
     }
 
     private void addShooterTelemetry(boolean shooterRunning, double shooterRpm) {
@@ -179,8 +167,12 @@ public class TeleOpRed extends InitOpMode {
                 shooterRunning ? shooterRpm : 0.0);
         telemetry.addData("G2 shooter D-pad", "up=%s down=%s",
                 gamepad2.dpad_up, gamepad2.dpad_down);
-        if (shooterMotor != null) {
-            telemetry.addData("Shooter RPM", "%.0f", shooterMotor.getVelocity() * 60.0 / 56.0);
+        if (shooter.isConnected()) {
+            telemetry.addData("Shooter RPM", "%.0f", shooter.getRpm());
+            telemetry.addData("Shooter ready", shooter.isReady() ? "YES" : "no");
+            telemetry.addData("Shooter power / battery", "%.2f / %.1f V",
+                    shooter.getPower(), shooter.getBatteryVoltage());
+            telemetry.addData("Loop time (ms)", "%.0f", shooter.getLoopMs());
         } else {
             telemetry.addData("Shooter RPM", "Unavailable");
         }

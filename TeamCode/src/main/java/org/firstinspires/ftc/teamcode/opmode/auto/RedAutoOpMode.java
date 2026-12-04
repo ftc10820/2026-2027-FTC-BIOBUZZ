@@ -1,0 +1,182 @@
+package org.firstinspires.ftc.teamcode.opmode.auto;
+
+import com.acmerobotics.roadrunner.Action;
+import com.acmerobotics.roadrunner.AngularVelConstraint;
+import com.acmerobotics.roadrunner.MinVelConstraint;
+import com.acmerobotics.roadrunner.Pose2d;
+import com.acmerobotics.roadrunner.PoseVelocity2d;
+import com.acmerobotics.roadrunner.ProfileAccelConstraint;
+import com.acmerobotics.roadrunner.TrajectoryActionBuilder;
+import com.acmerobotics.roadrunner.Vector2d;
+import com.acmerobotics.roadrunner.ftc.Actions;
+import com.qualcomm.hardware.limelightvision.LLResult;
+import com.qualcomm.hardware.limelightvision.LLResultTypes.FiducialResult;
+import com.qualcomm.robotcore.util.ElapsedTime;
+
+import org.firstinspires.ftc.teamcode.MecanumDrive;
+import org.firstinspires.ftc.teamcode.opmode.InitOpMode;
+
+import java.util.Arrays;
+import java.util.function.IntPredicate;
+
+abstract class RedAutoOpMode extends InitOpMode {
+    private static final double MAX_WHEEL_SPEED = 60.0; // inches per second
+    private static final ProfileAccelConstraint DRIVE_ACCEL = new ProfileAccelConstraint(-40.0, 55.0);
+    private static final PoseVelocity2d STOPPED = new PoseVelocity2d(new Vector2d(0.0, 0.0), 0.0);
+    private static final double FEED_SECONDS = 3.0;
+    private static final double MISSING_TAG_SECONDS = 1.5;
+    private static final double MAX_FRAME_GAP_SECONDS = 0.2;
+    private static final int PICKUP_CYCLES = 3;
+    protected static final double FLOWER_RAMP_UP = 0.5;
+    protected static final double FLOWER_RAMP_DOWN = 0.0;
+
+    protected enum HiveStatus {
+        TAG_VISIBLE, TAG_MISSING, UNKNOWN
+    }
+
+    @Override
+    public final void runOpMode() {
+        initialize();
+        try {
+            drive.setDrivePowers(STOPPED);
+            intakeMotor.setPower(0.0);
+            initializeTurretTracking(PIPE_RED_HIVE);
+            runAuto();
+        } finally {
+            try {
+                drive.setDrivePowers(STOPPED);
+                stopScoringMechanisms();
+            } finally {
+                stopTurretTracking();
+            }
+        }
+    }
+
+    protected abstract void runAuto();
+
+    protected boolean waitForAutoStart(Pose2d startPose) {
+        telemetry.addData("Start pose", "(%.0f, %.0f) at %.0f deg", startPose.position.x,
+                startPose.position.y, Math.toDegrees(startPose.heading.toDouble())).setRetained(true);
+        waitForTurretZeroAtMagnet();
+        if (!opModeIsActive()) {
+            return false;
+        }
+        if (!isTurretHomed() || shooterMotor == null) {
+            telemetry.addLine(!isTurretHomed()
+                    ? "Place the turret at the magnet during INIT, then restart the OpMode"
+                    : "Configure shooterMotor before running this OpMode");
+            telemetry.update();
+            return false;
+        }
+
+        drive.updatePoseEstimate();
+        drive.localizer.setPose(startPose);
+        return true;
+    }
+
+    protected TrajectoryActionBuilder autoActionBuilder(Pose2d startPose) {
+        return drive.actionBuilder(startPose, new MinVelConstraint(Arrays.asList(
+                drive.kinematics.new WheelVelConstraint(MAX_WHEEL_SPEED),
+                new AngularVelConstraint(MecanumDrive.PARAMS.maxAngVel))), DRIVE_ACCEL);
+    }
+
+    protected void runActions(Action action) {
+        Actions.runBlocking(packet -> {
+            // Every auto loop goes through here, so the shooter PIDF updates on every loop.
+            shooter.update();
+            return opModeIsActive() && action.run(packet);
+        });
+    }
+
+    protected TrajectoryActionBuilder addPickupCycles(TrajectoryActionBuilder path, Vector2d pickup,
+                                                    Vector2d otherEnd) {
+        for (int i = 0; i < PICKUP_CYCLES; i++) {
+            path = path.endTrajectory()
+                    .strafeToConstantHeading(otherEnd)
+                    .endTrajectory()
+                    .strafeToConstantHeading(pickup);
+        }
+        return path;
+    }
+
+    protected TrajectoryActionBuilder addShot(TrajectoryActionBuilder path, boolean closeGateAfter) {
+        return addShot(path, closeGateAfter, FEED_SECONDS);
+    }
+
+    protected TrajectoryActionBuilder addShot(TrajectoryActionBuilder path, boolean closeGateAfter,
+                                             double feedSeconds) {
+        return path.stopAndAdd(() -> {
+                    setGateOpen(true);
+                    transferMotor.setPower(1.0);
+                    intakeMotor.setPower(1.0);
+                })
+                .waitSeconds(feedSeconds)
+                .stopAndAdd(() -> {
+                    intakeMotor.setPower(0.0);
+                    transferMotor.setPower(0.0);
+                    if (closeGateAfter) {
+                        setGateOpen(false);
+                    }
+                });
+    }
+
+    protected HiveStatus observeHive(double durationSeconds, IntPredicate matchesTag) {
+        ElapsedTime timer = new ElapsedTime();
+        double lastTimestamp = Double.NaN;
+        double lastFrameSeconds = Double.NEGATIVE_INFINITY;
+        double missingSince = Double.NaN;
+        while (opModeIsActive() && timer.seconds() < durationSeconds) {
+            LLResult frame = getFreshLimelightResult();
+            double now = timer.seconds();
+            double timestamp = frame == null ? 0.0 : frame.getTimestamp();
+            if (Double.isFinite(timestamp) && timestamp > 0.0 && timestamp != lastTimestamp) {
+                if (hasMatchingTag(frame, matchesTag)) {
+                    missingSince = Double.NaN;
+                } else if (Double.isNaN(missingSince) || now - lastFrameSeconds > MAX_FRAME_GAP_SECONDS) {
+                    missingSince = now;
+                }
+                lastTimestamp = timestamp;
+                lastFrameSeconds = now;
+            }
+            shooter.update();
+            sleep(10);
+        }
+
+        if (!opModeIsActive() || timer.seconds() - lastFrameSeconds > MAX_FRAME_GAP_SECONDS) {
+            return HiveStatus.UNKNOWN;
+        }
+        if (Double.isNaN(missingSince)) {
+            return HiveStatus.TAG_VISIBLE;
+        }
+        return lastFrameSeconds - missingSince >= MISSING_TAG_SECONDS
+                ? HiveStatus.TAG_MISSING : HiveStatus.UNKNOWN;
+    }
+
+    private static boolean hasMatchingTag(LLResult frame, IntPredicate matchesTag) {
+        if (frame.isValid()) {
+            for (FiducialResult tag : frame.getFiducialResults()) {
+                if (matchesTag.test(tag.getFiducialId())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    protected void setGateOpen(boolean open) {
+        stopperServo.setPosition(open ? STOPPER_OPEN_POSITION : STOPPER_CLOSED_POSITION);
+        lightRight.setPosition(open ? INDICATOR_GREEN_POSITION : INDICATOR_RED_POSITION);
+    }
+
+    protected void setShooterRpm(double rpm) {
+        shooter.setTargetRpm(rpm);
+    }
+
+    protected void stopScoringMechanisms() {
+        intakeMotor.setPower(0.0);
+        transferMotor.setPower(0.0);
+        shooter.stop();
+        flowerRampServo.setPosition(FLOWER_RAMP_UP);
+        setGateOpen(false);
+    }
+}
