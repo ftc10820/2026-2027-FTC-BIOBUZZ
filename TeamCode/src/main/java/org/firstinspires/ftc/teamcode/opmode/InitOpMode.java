@@ -65,6 +65,12 @@ public abstract class InitOpMode extends LinearOpMode {
     private static final double TURRET_DEADBAND_DEGREES = 1.0;
     private static final double TURRET_TRAVEL_LIMIT_DEGREES = 180.0;
     private static final int TURRET_POSITION_TOLERANCE_TICKS = 1;
+    // Returning to the magnet aims this far past zero, in case the encoder drifted, and stops at the magnet.
+    private static final double TURRET_RETURN_SEARCH_DEGREES = 15.0;
+    private static final double TURRET_RETURN_ARRIVED_DEGREES = 2.0;
+    // TeleOp backup when the turret was not zeroed: the gamepad 2 left stick turns it this fast at most.
+    private static final double TURRET_MANUAL_MAX_DEGREES_PER_SECOND = 20.0;
+    private static final double TURRET_MANUAL_STICK_DEADBAND = 0.1;
     // Leave room for the hub's position tolerance inside the travel limit in both directions.
     private static final int TURRET_MAX_TARGET_TICKS =
             (int) Math.floor(TURRET_TRAVEL_LIMIT_DEGREES * TURRET_TICKS_PER_DEGREE)
@@ -84,6 +90,8 @@ public abstract class InitOpMode extends LinearOpMode {
     private double lastTurretFrameTimestamp = Double.NaN;
     private long lastTurretFrameReceivedNanos;
     private boolean turretVelocityCommanded;
+    private boolean turretManualControl;
+    private int turretReturnTargetTicks;
     protected Servo flowerRampServo;
     protected Servo stopperServo;
     protected Servo lightLeft;
@@ -247,6 +255,66 @@ public abstract class InitOpMode extends LinearOpMode {
         }
     }
 
+    /**
+     * Starts turning the turret back to the magnet. It aims a little past zero (on the far side from where
+     * it is now) so it still reaches the magnet if the encoder drifted. Call updateTurretReturnToMagnet()
+     * every loop after this.
+     */
+    protected void startTurretReturnToMagnet() {
+        if (turretZeroedAtMagnet) {
+            double searchDegrees = turretMotor.getCurrentPosition() > 0
+                    ? -TURRET_RETURN_SEARCH_DEGREES : TURRET_RETURN_SEARCH_DEGREES;
+            turretReturnTargetTicks = boundTurretTarget(searchDegrees * TURRET_TICKS_PER_DEGREE);
+            commandTurretPosition(turretReturnTargetTicks);
+        }
+    }
+
+    /**
+     * Stops the turret and sets the zero as soon as the magnet switch triggers, so the turret is left on
+     * the magnet for the next OpMode. Returns true when finished. If it reaches the search target without
+     * seeing the magnet, it goes back to encoder zero and leaves the zero unchanged.
+     */
+    protected boolean updateTurretReturnToMagnet() {
+        if (!turretZeroedAtMagnet) {
+            return true;
+        }
+        if (turretLimitSwitch.isPressed()) {
+            resetTurretEncoderAtMagnet();
+            turretVelocityCommanded = false;
+            return true;
+        }
+        if (Math.abs(turretMotor.getCurrentPosition() - turretReturnTargetTicks)
+                <= TURRET_RETURN_ARRIVED_DEGREES * TURRET_TICKS_PER_DEGREE) {
+            commandTurretPosition(0);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * TeleOp backup for when the turret was not zeroed during INIT: the stick turns the turret slowly
+     * (right = clockwise). When the turret reaches the magnet the zero is set and Limelight tracking
+     * takes over. Does nothing once the turret is zeroed. Call after updateTurretTracking().
+     */
+    protected void updateTurretManualBackup(double stickX) {
+        if (turretZeroedAtMagnet) {
+            return;
+        }
+        if (turretLimitSwitch.isPressed()) {
+            resetTurretEncoderAtMagnet();
+            turretManualControl = false;
+            telemetry.addData("Turret", "Zero set at magnet. Tracking on.");
+            return;
+        }
+        if (!turretManualControl) {
+            turretMotor.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
+            turretManualControl = true;
+        }
+        double stick = Math.abs(stickX) < TURRET_MANUAL_STICK_DEADBAND ? 0.0 : Range.clip(stickX, -1.0, 1.0);
+        turretMotor.setVelocity(stick * TURRET_MANUAL_MAX_DEGREES_PER_SECOND * TURRET_TICKS_PER_DEGREE);
+        telemetry.addData("Turret", "NOT ZEROED: G2 left stick turns it to the magnet");
+    }
+
     protected LLResult getFreshLimelightResult() {
         LLResult result = limelight == null ? null : limelight.getLatestResult();
         if (result == null || result.getPipelineIndex() != requestedPipeline) {
@@ -329,7 +397,7 @@ public abstract class InitOpMode extends LinearOpMode {
         if (!turretZeroedAtMagnet || result == null || !Double.isFinite(tx)) {
             stopTurretMotor();
             if (!turretZeroedAtMagnet) {
-                telemetry.addData("Turret", "Place at magnet during INIT to enable tracking");
+                telemetry.addData("Turret", "Not zeroed: tracking off until it reaches the magnet");
             }
             return;
         }

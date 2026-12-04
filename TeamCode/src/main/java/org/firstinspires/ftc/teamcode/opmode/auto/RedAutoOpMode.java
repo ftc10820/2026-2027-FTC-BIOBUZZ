@@ -1,5 +1,6 @@
 package org.firstinspires.ftc.teamcode.opmode.auto;
 
+import com.acmerobotics.dashboard.telemetry.TelemetryPacket;
 import com.acmerobotics.roadrunner.Action;
 import com.acmerobotics.roadrunner.AngularVelConstraint;
 import com.acmerobotics.roadrunner.MinVelConstraint;
@@ -24,9 +25,13 @@ abstract class RedAutoOpMode extends InitOpMode {
     private static final ProfileAccelConstraint DRIVE_ACCEL = new ProfileAccelConstraint(-40.0, 55.0);
     private static final PoseVelocity2d STOPPED = new PoseVelocity2d(new Vector2d(0.0, 0.0), 0.0);
     private static final double FEED_SECONDS = 3.0;
-    private static final double MISSING_TAG_SECONDS = 1.5;
+    // The watched tags must stay in view this long to count as seen.
+    private static final double TAG_CONFIRM_SECONDS = 1.5;
+    // A tag dropping out of view for less than this (a blurry frame) does not restart the count.
+    private static final double TAG_DROPOUT_SECONDS = 0.25;
     private static final double MAX_FRAME_GAP_SECONDS = 0.2;
     private static final int PICKUP_CYCLES = 3;
+    private static final double TURRET_RETURN_TIMEOUT_SECONDS = 2.0;
     protected static final double FLOWER_RAMP_UP = 0.5;
     protected static final double FLOWER_RAMP_DOWN = 0.0;
 
@@ -120,24 +125,48 @@ abstract class RedAutoOpMode extends InitOpMode {
                 });
     }
 
+    /**
+     * Watches for up to durationSeconds and returns TAG_VISIBLE as soon as a matching tag has stayed in view
+     * for TAG_CONFIRM_SECONDS. Otherwise returns TAG_MISSING if the camera was working but never confirmed
+     * a tag, or UNKNOWN if there were no recent Limelight frames.
+     */
     protected HiveStatus observeHive(double durationSeconds, IntPredicate matchesTag) {
         ElapsedTime timer = new ElapsedTime();
         double lastTimestamp = Double.NaN;
         double lastFrameSeconds = Double.NEGATIVE_INFINITY;
-        double missingSince = Double.NaN;
+        double lastSeenSeconds = Double.NEGATIVE_INFINITY;
+        double visibleSince = Double.NaN;
         while (opModeIsActive() && timer.seconds() < durationSeconds) {
             LLResult frame = getFreshLimelightResult();
             double now = timer.seconds();
             double timestamp = frame == null ? 0.0 : frame.getTimestamp();
             if (Double.isFinite(timestamp) && timestamp > 0.0 && timestamp != lastTimestamp) {
                 if (hasMatchingTag(frame, matchesTag)) {
-                    missingSince = Double.NaN;
-                } else if (Double.isNaN(missingSince) || now - lastFrameSeconds > MAX_FRAME_GAP_SECONDS) {
-                    missingSince = now;
+                    // Start counting again if the tag was out of view for more than a brief dropout.
+                    if (Double.isNaN(visibleSince) || now - lastSeenSeconds > TAG_DROPOUT_SECONDS) {
+                        visibleSince = now;
+                    }
+                    lastSeenSeconds = now;
                 }
                 lastTimestamp = timestamp;
                 lastFrameSeconds = now;
             }
+            boolean inView = now - lastSeenSeconds <= TAG_DROPOUT_SECONDS;
+            double seenFor = inView ? lastSeenSeconds - visibleSince : 0.0;
+            // Stop waiting as soon as the tag has stayed in view long enough.
+            if (inView && seenFor >= TAG_CONFIRM_SECONDS) {
+                return HiveStatus.TAG_VISIBLE;
+            }
+
+            telemetry.addData("Hive check", "%.1f of %.0f s", now, durationSeconds);
+            if (now - lastFrameSeconds > MAX_FRAME_GAP_SECONDS) {
+                telemetry.addData("Watched tags", "no Limelight frames");
+            } else if (inView) {
+                telemetry.addData("Watched tags", "SEEN for %.1f of %.1f s", seenFor, TAG_CONFIRM_SECONDS);
+            } else {
+                telemetry.addData("Watched tags", "not in view");
+            }
+            telemetry.update();
             shooter.update();
             sleep(10);
         }
@@ -145,11 +174,7 @@ abstract class RedAutoOpMode extends InitOpMode {
         if (!opModeIsActive() || timer.seconds() - lastFrameSeconds > MAX_FRAME_GAP_SECONDS) {
             return HiveStatus.UNKNOWN;
         }
-        if (Double.isNaN(missingSince)) {
-            return HiveStatus.TAG_VISIBLE;
-        }
-        return lastFrameSeconds - missingSince >= MISSING_TAG_SECONDS
-                ? HiveStatus.TAG_MISSING : HiveStatus.UNKNOWN;
+        return HiveStatus.TAG_MISSING;
     }
 
     private static boolean hasMatchingTag(LLResult frame, IntPredicate matchesTag) {
@@ -161,6 +186,28 @@ abstract class RedAutoOpMode extends InitOpMode {
             }
         }
         return false;
+    }
+
+    /**
+     * Turns the turret back to its magnet and re-zeroes it there, so TeleOp starts zeroed.
+     * Runs alongside a drive with afterTime(0.0, returnTurretToMagnet()).
+     */
+    protected Action returnTurretToMagnet() {
+        return new Action() {
+            private final ElapsedTime timer = new ElapsedTime();
+            private boolean started;
+
+            @Override
+            public boolean run(TelemetryPacket packet) {
+                if (!started) {
+                    started = true;
+                    timer.reset();
+                    startTurretReturnToMagnet();
+                }
+                // Keep running until it is done, but never hold up the auto for long.
+                return !updateTurretReturnToMagnet() && timer.seconds() < TURRET_RETURN_TIMEOUT_SECONDS;
+            }
+        };
     }
 
     protected void setGateOpen(boolean open) {
