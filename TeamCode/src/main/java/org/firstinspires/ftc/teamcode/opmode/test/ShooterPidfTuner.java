@@ -124,14 +124,27 @@ public class ShooterPidfTuner extends InitOpMode {
             telemetry.addData("last spin-up to ready (ms)", lastSpinUpMs);
             telemetry.addData("last ball recovery to ready (ms)", lastRecoveryMs);
             telemetry.addData("last ball dip (RPM)", lastDipRpm);
+            if (shooterMotor != null) {
+                // Raw encoder: the position should count up steadily while the flywheel spins.
+                telemetry.addData("encoder position (ticks)", shooterMotor.getCurrentPosition());
+                telemetry.addData("encoder velocity (ticks/s)", shooterMotor.getVelocity());
+            } else {
+                telemetry.addLine("shooterMotor is NOT configured");
+            }
             if (openLoop) {
                 telemetry.addData("open-loop power", OPEN_LOOP_POWER);
-                // From power = (kS + kV * rpm) * 12 / battery, once the speed has settled.
-                double suggestedKv = rpm > 100.0
-                        ? (OPEN_LOOP_POWER * shooter.getBatteryVoltage() / Shooter.NOMINAL_VOLTAGE
-                        - Shooter.KS) / rpm
-                        : Double.NaN;
-                telemetry.addData("suggested KV (after settling)", "%.7f", suggestedKv);
+                if (!running) {
+                    telemetry.addData("suggested KV", "press A to start the shooter");
+                } else if (rpm < -100.0) {
+                    telemetry.addData("suggested KV", "measured RPM is NEGATIVE: direction is reversed");
+                } else if (rpm <= 100.0) {
+                    telemetry.addData("suggested KV", "flywheel not measured spinning (RPM <= 100)");
+                } else {
+                    // From power = (kS + kV * rpm) * 12 / battery, once the speed has settled.
+                    double suggestedKv = (OPEN_LOOP_POWER * shooter.getBatteryVoltage()
+                            / Shooter.NOMINAL_VOLTAGE - Shooter.KS) / rpm;
+                    telemetry.addData("suggested KV (after settling)", "%.7f", suggestedKv);
+                }
             }
             telemetry.update();
         }
