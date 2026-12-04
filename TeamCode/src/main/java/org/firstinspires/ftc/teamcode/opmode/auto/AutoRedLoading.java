@@ -12,6 +12,7 @@ public class AutoRedLoading extends RedAutoOpMode {
     private static final Pose2d START_POSE = new Pose2d(-61, -10, 0.0);
     private static final Vector2d FLOWER_PICKUP = new Vector2d(-55, -24);
     private static final double HIVE_CHECK_SECONDS = 10.0;
+    private static final double START_RPM = 1800.0;
     private static final double CROSS_FIELD_RPM = 1700.0;
     private static final double CLOCKWISE_HALF_TURN = -Math.PI;
     private static final double FLOWER_TURRET_DEGREES = 180.0;
@@ -23,7 +24,7 @@ public class AutoRedLoading extends RedAutoOpMode {
             return;
         }
 
-        setShooterRpm(SHOOTER_START_RPM);
+        setShooterRpm(START_RPM);
         // The opposite-audience red cell uses tags 30–33.
         HiveStatus hive = observeHive(HIVE_CHECK_SECONDS, id -> id >= 30 && id <= 33);
         if (!opModeIsActive()) {
