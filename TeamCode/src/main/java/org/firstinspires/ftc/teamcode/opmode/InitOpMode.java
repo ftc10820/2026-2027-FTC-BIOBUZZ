@@ -256,13 +256,15 @@ public abstract class InitOpMode extends LinearOpMode {
     }
 
     /**
-     * Starts turning the turret back to the magnet. It aims a little past zero so it still reaches the
-     * magnet if the encoder drifted. Call updateTurretReturnToMagnet() every loop after this.
+     * Starts turning the turret back to the magnet. It aims a little past zero (on the far side from where
+     * it is now) so it still reaches the magnet if the encoder drifted. Call updateTurretReturnToMagnet()
+     * every loop after this.
      */
     protected void startTurretReturnToMagnet() {
         if (turretZeroedAtMagnet) {
-            turretReturnTargetTicks = boundTurretTarget(
-                    TURRET_RETURN_SEARCH_DEGREES * TURRET_TICKS_PER_DEGREE);
+            double searchDegrees = turretMotor.getCurrentPosition() > 0
+                    ? -TURRET_RETURN_SEARCH_DEGREES : TURRET_RETURN_SEARCH_DEGREES;
+            turretReturnTargetTicks = boundTurretTarget(searchDegrees * TURRET_TICKS_PER_DEGREE);
             commandTurretPosition(turretReturnTargetTicks);
         }
     }
