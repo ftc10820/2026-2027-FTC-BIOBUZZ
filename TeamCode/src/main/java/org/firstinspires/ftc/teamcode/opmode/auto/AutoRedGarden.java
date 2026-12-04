@@ -18,6 +18,9 @@ public class AutoRedGarden extends RedAutoOpMode {
     // The robot faces -X here, so its forward is -X and its left is -Y.
     // Was (-60, -25): 2 in further forward and 4 in further left.
     private static final Vector2d SECOND_FLOWER_PICKUP = new Vector2d(-62, -29);
+    // The robot stops here, at the same x as the second shot, so it can strafe straight right to it.
+    // Was (-55, -45), which made the strafe go 10 in backward as well.
+    private static final Vector2d SECOND_SHOT_APPROACH = new Vector2d(-45, -45);
     // The second shot happens here, in line with and in front of the second flower.
     private static final Vector2d SECOND_FLOWER_STAGING = new Vector2d(-45, -25);
     // After that shot the robot backs up 6 in (+X, since it faces -X) and lowers the ramp here.
@@ -79,8 +82,9 @@ public class AutoRedGarden extends RedAutoOpMode {
                 .strafeToConstantHeading(FIRST_FLOWER_EXIT)
                 .stopAndAdd(() -> flowerRampServo.setPosition(FLOWER_RAMP_UP))
                 .turn(CLOCKWISE_QUARTER_TURN)
-                .strafeToConstantHeading(new Vector2d(-55, -45))
+                .strafeToConstantHeading(SECOND_SHOT_APPROACH)
                 .stopAndAdd(() -> setTurretPositionDegrees(SECOND_TURRET_DEGREES))
+                // Straight right strafe (+Y, since the robot faces -X) into the shooting spot.
                 .strafeToConstantHeading(SECOND_FLOWER_STAGING);
 
         // Second shot: the first flower's balls, from in front of the second flower.
@@ -104,6 +108,8 @@ public class AutoRedGarden extends RedAutoOpMode {
                     setShooterRpm(0.0);
                 })
                 .afterTime(1.5, () -> flowerRampServo.setPosition(FLOWER_RAMP_UP))
+                // Turn the turret from -170 back to its magnet while strafing left, so TeleOp starts zeroed.
+                .afterTime(0.0, returnTurretToMagnet())
                 .strafeToConstantHeading(PARK_POSITION,
                         drive.kinematics.new WheelVelConstraint(PARK_MAX_WHEEL_SPEED), PARK_ACCEL)
                 .build();

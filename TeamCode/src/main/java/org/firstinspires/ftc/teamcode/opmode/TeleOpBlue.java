@@ -142,6 +142,8 @@ public class TeleOpBlue extends InitOpMode {
 
                 telemetry.clearAll();
                 updateTurretTracking();
+                // Backup if the turret was not zeroed: G2 left stick turns it until it reaches the magnet.
+                updateTurretManualBackup(gamepad2.left_stick_x);
                 addShooterTelemetry(shooterRunning, shooterRpm);
                 telemetry.update();
             } catch (Exception e) {

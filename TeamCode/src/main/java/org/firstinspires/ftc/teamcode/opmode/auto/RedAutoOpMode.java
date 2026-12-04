@@ -1,5 +1,6 @@
 package org.firstinspires.ftc.teamcode.opmode.auto;
 
+import com.acmerobotics.dashboard.telemetry.TelemetryPacket;
 import com.acmerobotics.roadrunner.Action;
 import com.acmerobotics.roadrunner.AngularVelConstraint;
 import com.acmerobotics.roadrunner.MinVelConstraint;
@@ -27,6 +28,7 @@ abstract class RedAutoOpMode extends InitOpMode {
     private static final double MISSING_TAG_SECONDS = 1.5;
     private static final double MAX_FRAME_GAP_SECONDS = 0.2;
     private static final int PICKUP_CYCLES = 3;
+    private static final double TURRET_RETURN_TIMEOUT_SECONDS = 2.0;
     protected static final double FLOWER_RAMP_UP = 0.5;
     protected static final double FLOWER_RAMP_DOWN = 0.0;
 
@@ -161,6 +163,28 @@ abstract class RedAutoOpMode extends InitOpMode {
             }
         }
         return false;
+    }
+
+    /**
+     * Turns the turret back to its magnet and re-zeroes it there, so TeleOp starts zeroed.
+     * Runs alongside a drive with afterTime(0.0, returnTurretToMagnet()).
+     */
+    protected Action returnTurretToMagnet() {
+        return new Action() {
+            private final ElapsedTime timer = new ElapsedTime();
+            private boolean started;
+
+            @Override
+            public boolean run(TelemetryPacket packet) {
+                if (!started) {
+                    started = true;
+                    timer.reset();
+                    startTurretReturnToMagnet();
+                }
+                // Keep running until it is done, but never hold up the auto for long.
+                return !updateTurretReturnToMagnet() && timer.seconds() < TURRET_RETURN_TIMEOUT_SECONDS;
+            }
+        };
     }
 
     protected void setGateOpen(boolean open) {
