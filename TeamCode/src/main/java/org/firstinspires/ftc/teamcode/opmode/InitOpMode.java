@@ -9,17 +9,16 @@ import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 // import com.qualcomm.robotcore.hardware.PIDFCoefficients;
-import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.hardware.TouchSensor;
 import com.qualcomm.robotcore.util.Range;
 import com.qualcomm.robotcore.util.ThreadPool;
 
-import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
 import org.firstinspires.ftc.robotcore.external.navigation.Position;
 import org.firstinspires.ftc.teamcode.MecanumDrive;
+import org.firstinspires.ftc.teamcode.subsystem.Shooter;
 // import org.firstinspires.ftc.teamcode.PIDConstants;
 
 import java.io.PrintWriter;
@@ -64,7 +63,7 @@ public abstract class InitOpMode extends LinearOpMode {
     private static final int TURRET_MAX_TICKS_PER_SECOND = (int) Math.floor(
             TURRET_SPEED_FRACTION * MOTOR_OUTPUT_RPM * MOTOR_OUTPUT_TICKS_PER_REV / 60.0);
     private static final double TURRET_DEADBAND_DEGREES = 1.0;
-    private static final double TURRET_TRAVEL_LIMIT_DEGREES = 135.0;
+    private static final double TURRET_TRAVEL_LIMIT_DEGREES = 180.0;
     private static final int TURRET_POSITION_TOLERANCE_TICKS = 1;
     // Leave room for the hub's position tolerance inside the travel limit in both directions.
     private static final int TURRET_MAX_TARGET_TICKS =
@@ -95,6 +94,8 @@ public abstract class InitOpMode extends LinearOpMode {
 
     // Optional until installed and configured. Check for null before using it.
     protected DcMotorEx shooterMotor;
+    // Never null; it does nothing when shooterMotor is missing. Call shooter.update() every loop.
+    protected Shooter shooter;
 
 
     public void handleExpection(Exception e){
@@ -138,14 +139,9 @@ public abstract class InitOpMode extends LinearOpMode {
         flowerRampServo.setPosition(0.5);
 
         shooterMotor = (DcMotorEx) hardwareMap.tryGet(DcMotorEx.class, "shooterMotor");
-        if (shooterMotor != null) {
-            shooterMotor.setPower(0.0);
-            // Preserve encoder velocity control for PID tuning and TeleOp speed adjustment.
-            shooterMotor.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
-            // Incoming PIDF override disabled to preserve the working shooter settings.
-            // shooterMotor.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER,new PIDFCoefficients(PIDConstants.KP,PIDConstants.KI,PIDConstants.KD,PIDConstants.KF));
-            shooterMotor.setVelocity(0.0);
-        } else {
+        // The custom PIDF in Shooter sets the motor's mode and power from here on.
+        shooter = new Shooter(shooterMotor, drive.voltageSensor);
+        if (shooterMotor == null) {
             telemetry.addLine("Shooter motor failed to initialized");
         }
 
@@ -155,81 +151,6 @@ public abstract class InitOpMode extends LinearOpMode {
         telemetry.addLine("Drive motors initialized");
         telemetry.update();
 
-    }
-
-    /**
-     * Immutable result of one explicitly requested Limelight field-pose read. Failure snapshots
-     * carry a concise reason and NaN coordinates; successful coordinates remain the measured
-     * botpose values and are never snapped to a tile center.
-     */
-    public static final class FieldPoseSnapshot {
-        public final boolean valid;
-        public final String failureReason;
-        public final double xInches;
-        public final double yInches;
-        public final double headingDegrees;
-        public final double frameTimestamp;
-        public final int botposeTagCount;
-
-        private FieldPoseSnapshot(boolean valid, String failureReason, double xInches,
-                                  double yInches, double headingDegrees,
-                                  double frameTimestamp, int botposeTagCount) {
-            this.valid = valid;
-            this.failureReason = failureReason;
-            this.xInches = xInches;
-            this.yInches = yInches;
-            this.headingDegrees = headingDegrees;
-            this.frameTimestamp = frameTimestamp;
-            this.botposeTagCount = botposeTagCount;
-        }
-
-        private static FieldPoseSnapshot failure(String reason) {
-            return new FieldPoseSnapshot(false, reason, Double.NaN, Double.NaN,
-                    Double.NaN, Double.NaN, 0);
-        }
-    }
-
-    /**
-     * Reads the camera exactly once when called. The calibration OpMode calls this only on the
-     * driver's capture button, so its normal control loop does not continuously consume vision.
-     */
-    protected final FieldPoseSnapshot readFieldPoseSnapshot() {
-        if (limelight == null) {
-            return FieldPoseSnapshot.failure("Limelight is not configured as " + LIMELIGHT_NAME);
-        }
-
-        LLResult result = limelight.getLatestResult();
-        if (result == null) {
-            return FieldPoseSnapshot.failure("No Limelight result available");
-        }
-        if (!result.isValid()) {
-            return FieldPoseSnapshot.failure("Limelight result is not valid");
-        }
-        if (result.getPipelineIndex() != requestedPipeline) {
-            return FieldPoseSnapshot.failure("Result pipeline does not match selected pipeline");
-        }
-        long ageMs = result.getStaleness();
-        if (ageMs < 0 || ageMs > MAX_RESULT_AGE_MS) {
-            return FieldPoseSnapshot.failure("Limelight result is stale (" + ageMs + " ms)");
-        }
-        int tagCount = result.getBotposeTagCount();
-        if (tagCount < 1) {
-            return FieldPoseSnapshot.failure("Botpose has no contributing tags");
-        }
-        Pose3D botpose = result.getBotpose();
-        if (botpose == null) {
-            return FieldPoseSnapshot.failure("Botpose is unavailable");
-        }
-        double frameTimestamp = result.getTimestamp();
-        Position position = botpose.getPosition().toUnit(DistanceUnit.INCH);
-        double headingDegrees = botpose.getOrientation().getYaw(AngleUnit.DEGREES);
-        if (!Double.isFinite(frameTimestamp) || frameTimestamp <= 0.0
-                || !Double.isFinite(position.x) || !Double.isFinite(position.y)
-                || !Double.isFinite(headingDegrees)) {
-            return FieldPoseSnapshot.failure("Botpose contains non-finite pose or timestamp data");
-        }
-        return new FieldPoseSnapshot(true, "", position.x, position.y, headingDegrees,
-                frameTimestamp, tagCount);
     }
 
     protected void initializeTurretTracking(int pipeline) {
@@ -316,15 +237,33 @@ public abstract class InitOpMode extends LinearOpMode {
         sampleTurretEncoder();
     }
 
+    protected boolean isTurretHomed() {
+        return turretZeroedAtMagnet;
+    }
+
+    protected void setTurretPositionDegrees(double clockwiseDegrees) {
+        if (turretZeroedAtMagnet) {
+            commandTurretPosition(boundTurretTarget(clockwiseDegrees * TURRET_TICKS_PER_DEGREE));
+        }
+    }
+
+    protected LLResult getFreshLimelightResult() {
+        LLResult result = limelight == null ? null : limelight.getLatestResult();
+        if (result == null || result.getPipelineIndex() != requestedPipeline) {
+            return null;
+        }
+        long ageMs = result.getStaleness();
+        return ageMs >= 0 && ageMs <= MAX_RESULT_AGE_MS ? result : null;
+    }
+
     protected void updateTurretTracking() {
         int currentTicks = sampleTurretEncoder();
         telemetry.addData("Turret encoder (ticks)", currentTicks);
         addLimelightPipelineTelemetry();
         FiducialResult target = null;
         StringBuilder tagIds = new StringBuilder();
-        LLResult result = limelight == null ? null : limelight.getLatestResult();
-        if (result != null && result.isValid() && result.getStaleness() <= MAX_RESULT_AGE_MS
-                && result.getPipelineIndex() == requestedPipeline) {
+        LLResult result = getFreshLimelightResult();
+        if (result != null && result.isValid()) {
             for (FiducialResult tag : result.getFiducialResults()) {
                 int id = tag.getFiducialId();
                 if (!isHiveTag(id)) {
@@ -369,18 +308,6 @@ public abstract class InitOpMode extends LinearOpMode {
                     nowNanos - TimeUnit.MILLISECONDS.toNanos(TURRET_ENCODER_HISTORY_MS), false).clear();
         }
         return ticks;
-    }
-
-    /**
-     * Returns the current turret angle measured from the teammate's magnet-established encoder
-     * zero. This is read-only: it never runs the Limelight tracking loop or commands the turret.
-     */
-    protected final double getTurretAngleDegrees() {
-        if (turretMotor == null || !turretZeroedAtMagnet
-                || !Double.isFinite(TURRET_TICKS_PER_DEGREE) || TURRET_TICKS_PER_DEGREE <= 0.0) {
-            return Double.NaN;
-        }
-        return sampleTurretEncoder() / TURRET_TICKS_PER_DEGREE;
     }
 
     private double turretTicksAt(long captureTimeNanos) {
@@ -449,15 +376,23 @@ public abstract class InitOpMode extends LinearOpMode {
             stopTurretMotor();
             return;
         }
-        int targetTicks = (int) Math.round(Range.clip(requestedTicks,
-                -TURRET_MAX_TARGET_TICKS, TURRET_MAX_TARGET_TICKS));
+        int targetTicks = boundTurretTarget(requestedTicks);
         if (targetTicks == currentTicks) {
             stopTurretMotor();
             telemetry.addData("Turret", "Travel limit reached");
             return;
         }
 
-        // The bounded position controls direction and limits travel even between driver loops.
+        commandTurretPosition(targetTicks);
+    }
+
+    private int boundTurretTarget(double requestedTicks) {
+        return (int) Math.round(Range.clip(requestedTicks,
+                -TURRET_MAX_TARGET_TICKS, TURRET_MAX_TARGET_TICKS));
+    }
+
+    private void commandTurretPosition(int targetTicks) {
+        // The bounded position controls direction and limits travel between OpMode loops.
         turretVelocityCommanded = true;
         turretMotor.setTargetPosition(targetTicks);
         turretMotor.setVelocity(TURRET_MAX_TICKS_PER_SECOND);
@@ -484,7 +419,7 @@ public abstract class InitOpMode extends LinearOpMode {
         }
     }
 
-    private boolean isHiveTag(int id) {
+    protected boolean isHiveTag(int id) {
         switch (requestedPipeline) {
             case PIPE_ANY_HIVE:
                 return true;

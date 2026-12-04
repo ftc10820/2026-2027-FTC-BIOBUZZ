@@ -485,6 +485,11 @@ public final class MecanumDrive {
     }
 
     public TrajectoryActionBuilder actionBuilder(Pose2d beginPose) {
+        return actionBuilder(beginPose, defaultVelConstraint, defaultAccelConstraint);
+    }
+
+    public TrajectoryActionBuilder actionBuilder(Pose2d beginPose, VelConstraint velConstraint,
+                                                 AccelConstraint accelConstraint) {
         return new TrajectoryActionBuilder(
                 TurnAction::new,
                 FollowTrajectoryAction::new,
@@ -496,7 +501,7 @@ public final class MecanumDrive {
                 ),
                 beginPose, 0.0,
                 defaultTurnConstraints,
-                defaultVelConstraint, defaultAccelConstraint
+                velConstraint, accelConstraint
         );
     }
 }
