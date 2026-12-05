@@ -17,7 +17,12 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
  * around to face -X, its left is -Y. Turret 0 points forward and 180 points backward.
  */
 @Autonomous(name = "Auto Red Loading", group = "Auto")
-public class AutoRedLoading extends RedAutoOpMode {
+public class AutoRedLoading extends AllianceAutoOpMode {
+    @Override
+    protected int hivePipeline() {
+        return PIPE_RED_HIVE;
+    }
+
     // Was (-61, -10): the robot now starts 4 in further forward, toward the hive.
     private static final Pose2d START_POSE = new Pose2d(-57, -10, 0.0);
     // The flipped route turns around here to face the flower (-X).

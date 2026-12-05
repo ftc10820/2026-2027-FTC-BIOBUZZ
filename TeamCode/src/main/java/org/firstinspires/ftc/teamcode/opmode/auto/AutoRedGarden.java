@@ -9,7 +9,12 @@ import com.acmerobotics.roadrunner.Vector2d;
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 
 @Autonomous(name = "Auto Red Garden", group = "Auto")
-public class AutoRedGarden extends RedAutoOpMode {
+public class AutoRedGarden extends AllianceAutoOpMode {
+    @Override
+    protected int hivePipeline() {
+        return PIPE_RED_HIVE;
+    }
+
     // Road Runner headings are counterclockwise from +X. The garden is toward -Y.
     private static final double CLOCKWISE_QUARTER_TURN = -Math.PI / 2.0;
     private static final Pose2d START_POSE = new Pose2d(60, -14, CLOCKWISE_QUARTER_TURN);
@@ -92,7 +97,7 @@ public class AutoRedGarden extends RedAutoOpMode {
                 .stopAndAdd(() -> setTurretPositionDegrees(SECOND_TURRET_DEGREES))
                 // Straight right strafe (+Y, since the robot faces -X) into the shooting spot.
                 .strafeToConstantHeading(SECOND_FLOWER_STAGING)
-                // Then 6 in forward to the shooting spot.
+                // Then 10 in forward to the shooting spot.
                 .strafeToConstantHeading(SECOND_SHOT_POSITION);
 
         // Second shot: the first flower's balls, from in front of the second flower.
