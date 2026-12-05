@@ -53,6 +53,8 @@ abstract class RedAutoOpMode extends InitOpMode {
                 stopScoringMechanisms();
             } finally {
                 stopTurretTracking();
+                // TeleOp keeps this zero, even if the turret did not stop exactly on the magnet.
+                saveTurretZeroForTeleOp();
             }
         }
     }

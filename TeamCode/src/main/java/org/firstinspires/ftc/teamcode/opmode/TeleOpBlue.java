@@ -71,6 +71,9 @@ public class TeleOpBlue extends InitOpMode {
         boolean flowerRampAtPositionHalf = true;
         boolean leftBumperWasPressed = false;
 
+        // Keep the turret zero from auto, so tracking works even if the turret is not on the magnet.
+        // The magnet still re-zeroes it, during INIT or whenever the turret passes it.
+        useTurretZeroFromAuto();
         waitForTurretZeroAtMagnet();
         waitForStart();
         if (isStopRequested()) {

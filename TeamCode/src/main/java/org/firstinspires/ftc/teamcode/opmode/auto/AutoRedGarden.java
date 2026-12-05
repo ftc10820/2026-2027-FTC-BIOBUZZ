@@ -21,24 +21,30 @@ public class AutoRedGarden extends RedAutoOpMode {
     // The robot stops here, at the same x as the second shot, so it can strafe straight right to it.
     // Was (-55, -45), which made the strafe go 10 in backward as well.
     private static final Vector2d SECOND_SHOT_APPROACH = new Vector2d(-45, -45);
-    // The second shot happens here, in line with and in front of the second flower.
+    // The strafe right ends here, in line with and in front of the second flower.
     private static final Vector2d SECOND_FLOWER_STAGING = new Vector2d(-45, -25);
-    // After that shot the robot backs up 6 in (+X, since it faces -X) and lowers the ramp here.
+    // The robot then drives 10 in forward (-X, since it faces -X) and takes the second shot here.
+    // Was (-51, -25): 4 in further forward.
+    private static final Vector2d SECOND_SHOT_POSITION = new Vector2d(-55, -25);
+    // After that shot the robot backs up (+X) to here and lowers the ramp, at the same spot as before.
     private static final Vector2d SECOND_FLOWER_RAMP_DOWN = new Vector2d(-39, -25);
-    // Was (-60, -55), straight left: now a slight diagonal back from the wall, 5 in further left.
-    private static final Vector2d PARK_POSITION = new Vector2d(-55, -60);
+    // From the second flower pickup (-62, -29): 35 in left and 22 in back, about 32 deg off straight left.
+    // Was (-55, -60): 31 in left and 7 in back, about 13 deg off straight left.
+    private static final Vector2d PARK_POSITION = new Vector2d(-40, -64);
 
     // Use the encoder direction that points the turret toward the hive from the garden start.
     private static final double FIRST_TURRET_DEGREES = -80.0;
     private static final double SECOND_TURRET_DEGREES = -170.0;
     // Flywheel speed for each shot.
     private static final double PRELOAD_RPM = 1800.0;
-    private static final double SECOND_SHOT_RPM = 1700.0;
-    private static final double FLOWER_SHOT_RPM = 1800.0;
+    // Was 1700: the second shot is now 6 in further forward.
+    private static final double SECOND_SHOT_RPM = 1750.0;
+    // Was 1800.
+    private static final double FLOWER_SHOT_RPM = 1750.0;
     private static final double SPIN_UP_SECONDS = 3.0;
     private static final double FLOWER_INTAKE_SECONDS = 1.5;
-    // Shoots the second flower's balls while intaking them.
-    private static final double FINAL_SHOT_SECONDS = 6.0;
+    // Shoots the second flower's balls while intaking them. Was 6.
+    private static final double FINAL_SHOT_SECONDS = 5.0;
     private static final double PARK_MAX_WHEEL_SPEED = 80.0;
     private static final ProfileAccelConstraint PARK_ACCEL = new ProfileAccelConstraint(-60.0, 80.0);
 
@@ -66,7 +72,7 @@ public class AutoRedGarden extends RedAutoOpMode {
         TrajectoryActionBuilder pickup = autoActionBuilder(START_POSE)
                 .stopAndAdd(() -> {
                     flowerRampServo.setPosition(FLOWER_RAMP_DOWN);
-                    // Change speed early so the flywheel has the whole drive to settle at 1700.
+                    // Change speed early so the flywheel has the whole drive to settle at the second shot speed.
                     setShooterRpm(SECOND_SHOT_RPM);
                 })
                 .strafeToConstantHeading(new Vector2d(FIRST_FLOWER_PICKUP.x, -45))
@@ -85,7 +91,9 @@ public class AutoRedGarden extends RedAutoOpMode {
                 .strafeToConstantHeading(SECOND_SHOT_APPROACH)
                 .stopAndAdd(() -> setTurretPositionDegrees(SECOND_TURRET_DEGREES))
                 // Straight right strafe (+Y, since the robot faces -X) into the shooting spot.
-                .strafeToConstantHeading(SECOND_FLOWER_STAGING);
+                .strafeToConstantHeading(SECOND_FLOWER_STAGING)
+                // Then 6 in forward to the shooting spot.
+                .strafeToConstantHeading(SECOND_SHOT_POSITION);
 
         // Second shot: the first flower's balls, from in front of the second flower.
         return addShot(toSecondShot, true)
