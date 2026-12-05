@@ -85,6 +85,11 @@ public abstract class InitOpMode extends LinearOpMode {
     protected DcMotorEx turretMotor;
     protected TouchSensor turretLimitSwitch;
     private boolean turretZeroedAtMagnet;
+    // Set at the end of an auto whose turret was zeroed, so TeleOp can keep that zero. The turret encoder
+    // keeps counting between OpModes, and this static lasts until the robot app restarts (power cycle).
+    private static boolean turretZeroSavedByAuto;
+    // TeleOp: the zero came from the auto rather than the magnet, so the magnet should still replace it.
+    private boolean turretZeroFromAuto;
     private Limelight3A limelight;
     private int requestedPipeline;
     private ScheduledExecutorService limelightStatusPoller;
@@ -222,11 +227,11 @@ public abstract class InitOpMode extends LinearOpMode {
      */
     protected void waitForTurretZeroAtMagnet() {
         while (!isStarted() && !isStopRequested()) {
-            if (!turretZeroedAtMagnet && turretLimitSwitch.isPressed()) {
-                resetTurretEncoderAtMagnet();
-            }
+            zeroTurretIfAtMagnet();
 
-            telemetry.addData("Turret zero", turretZeroedAtMagnet
+            telemetry.addData("Turret zero", turretZeroFromAuto
+                    ? "Saved from auto (the magnet will re-zero it)"
+                    : turretZeroedAtMagnet
                     ? "Set at magnet (encoder = 0)"
                     : "Waiting for magnet position");
             telemetry.addData("Turret encoder (ticks)", sampleTurretEncoder());
@@ -236,8 +241,8 @@ public abstract class InitOpMode extends LinearOpMode {
         }
 
         // Catch a switch that becomes active at the same time Start is pressed.
-        if (!turretZeroedAtMagnet && !isStopRequested() && turretLimitSwitch.isPressed()) {
-            resetTurretEncoderAtMagnet();
+        if (!isStopRequested()) {
+            zeroTurretIfAtMagnet();
         }
 
         if (!turretZeroedAtMagnet && !isStopRequested()) {
@@ -246,7 +251,51 @@ public abstract class InitOpMode extends LinearOpMode {
         }
     }
 
+    /** A zero saved from auto counts as not yet set at the magnet, so the magnet replaces it. */
+    private void zeroTurretIfAtMagnet() {
+        if ((!turretZeroedAtMagnet || turretZeroFromAuto) && turretLimitSwitch.isPressed()) {
+            resetTurretEncoderAtMagnet();
+        }
+    }
+
+    /**
+     * Autos: call when the auto ends (also when it is stopped). If the turret was zeroed, TeleOp keeps that
+     * zero, so the turret does not have to stop exactly on the magnet at the end of auto.
+     */
+    protected void saveTurretZeroForTeleOp() {
+        if (turretZeroedAtMagnet) {
+            turretZeroSavedByAuto = true;
+        }
+    }
+
+    /**
+     * TeleOp: call after initializeTurretTracking() and before waitForTurretZeroAtMagnet(). Keeps the zero
+     * an auto saved, so Limelight tracking works from the start even when the turret is not on the magnet.
+     * The magnet still re-zeroes it, during INIT or whenever the turret passes it.
+     */
+    protected void useTurretZeroFromAuto() {
+        if (!turretZeroSavedByAuto || turretZeroedAtMagnet) {
+            return;
+        }
+        int ticks = turretMotor.getCurrentPosition();
+        turretMotor.setPower(0.0);
+        if (Math.abs(ticks) > TURRET_MAX_TARGET_TICKS + TURRET_RETURN_SEARCH_DEGREES * TURRET_TICKS_PER_DEGREE) {
+            // Too far out to still be counting from the auto's zero (the hub probably reset), so take
+            // wherever the turret is now as zero, which is about where the auto left it.
+            turretMotor.setMode(DcMotorEx.RunMode.STOP_AND_RESET_ENCODER);
+            ticks = 0;
+        }
+        // Hold the turret where it is.
+        turretMotor.setTargetPositionTolerance(TURRET_POSITION_TOLERANCE_TICKS);
+        turretMotor.setTargetPosition(ticks);
+        turretMotor.setMode(DcMotorEx.RunMode.RUN_TO_POSITION);
+        turretZeroedAtMagnet = true;
+        turretZeroFromAuto = true;
+        sampleTurretEncoder();
+    }
+
     private void resetTurretEncoderAtMagnet() {
+        turretZeroFromAuto = false;
         turretMotor.setPower(0.0);
         turretMotor.setMode(DcMotorEx.RunMode.STOP_AND_RESET_ENCODER);
         turretMotor.setTargetPositionTolerance(TURRET_POSITION_TOLERANCE_TICKS);

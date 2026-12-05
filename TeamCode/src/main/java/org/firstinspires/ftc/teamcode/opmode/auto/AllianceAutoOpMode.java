@@ -20,7 +20,7 @@ import org.firstinspires.ftc.teamcode.opmode.InitOpMode;
 import java.util.Arrays;
 import java.util.function.IntPredicate;
 
-abstract class RedAutoOpMode extends InitOpMode {
+abstract class AllianceAutoOpMode extends InitOpMode {
     private static final double MAX_WHEEL_SPEED = 60.0; // inches per second
     private static final ProfileAccelConstraint DRIVE_ACCEL = new ProfileAccelConstraint(-40.0, 55.0);
     private static final PoseVelocity2d STOPPED = new PoseVelocity2d(new Vector2d(0.0, 0.0), 0.0);
@@ -45,7 +45,7 @@ abstract class RedAutoOpMode extends InitOpMode {
         try {
             drive.setDrivePowers(STOPPED);
             intakeMotor.setPower(0.0);
-            initializeTurretTracking(PIPE_RED_HIVE);
+            initializeTurretTracking(hivePipeline());
             runAuto();
         } finally {
             try {
@@ -53,11 +53,16 @@ abstract class RedAutoOpMode extends InitOpMode {
                 stopScoringMechanisms();
             } finally {
                 stopTurretTracking();
+                // TeleOp keeps this zero, even if the turret did not stop exactly on the magnet.
+                saveTurretZeroForTeleOp();
             }
         }
     }
 
     protected abstract void runAuto();
+
+    /** The Limelight pipeline for this alliance's hive tags: PIPE_RED_HIVE or PIPE_BLUE_HIVE. */
+    protected abstract int hivePipeline();
 
     protected boolean waitForAutoStart(Pose2d startPose) {
         telemetry.addData("Start pose", "(%.0f, %.0f) at %.0f deg", startPose.position.x,

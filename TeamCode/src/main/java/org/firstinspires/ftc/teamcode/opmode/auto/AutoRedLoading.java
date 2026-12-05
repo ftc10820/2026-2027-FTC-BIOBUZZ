@@ -11,20 +11,21 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
  *
  * Flipped in time:  shoot the preload from the start, turn around, intake from the flower beside the
  *                   start while shooting, then park.
- * Not flipped:      drive under the hive to the far side and shoot assurance shots back at it with the
- *                   turret turned 180, drive back under the hive, turn around, intake from our flower
- *                   while shooting, then park.
+ * Not flipped:      no shooting: drive forward, then strafe right into the same park spot.
  *
  * Road Runner headings are counterclockwise from +X. Facing +X, the robot's left is +Y; after turning
  * around to face -X, its left is -Y. Turret 0 points forward and 180 points backward.
  */
 @Autonomous(name = "Auto Red Loading", group = "Auto")
-public class AutoRedLoading extends RedAutoOpMode {
+public class AutoRedLoading extends AllianceAutoOpMode {
+    @Override
+    protected int hivePipeline() {
+        return PIPE_RED_HIVE;
+    }
+
     // Was (-61, -10): the robot now starts 4 in further forward, toward the hive.
     private static final Pose2d START_POSE = new Pose2d(-57, -10, 0.0);
-    // Shot spot on the far side of the hive, in the same lane as the start.
-    private static final Vector2d FAR_SIDE_SHOT = new Vector2d(55, -10);
-    // Both routes turn around here to face the flower (-X).
+    // The flipped route turns around here to face the flower (-X).
     private static final Vector2d TURN_AROUND_SPOT = new Vector2d(-40, -10);
     // In line with the flower, before driving forward into it. Was y = -24: 3 in further left (-Y).
     private static final Vector2d FLOWER_STAGING = new Vector2d(-40, -27);
@@ -32,21 +33,25 @@ public class AutoRedLoading extends RedAutoOpMode {
     // The pickup wiggles 1 in back and forth to pull balls in.
     private static final Vector2d FLOWER_WIGGLE = new Vector2d(-56, -27);
     private static final Vector2d PARK_EXIT = new Vector2d(-50, -27);
-    // Was (-50, -55): now a slight diagonal, 5 in back (+X) as well as left (-Y).
-    private static final Vector2d PARK_POSITION = new Vector2d(-45, -58);
+    // From PARK_EXIT: 37 in left (-Y) and 17 in back (+X), about 25 deg off straight left.
+    // Was (-45, -58): 31 in left and 5 in back, about 9 deg off straight left.
+    private static final Vector2d PARK_POSITION = new Vector2d(-33, -64);
 
     private static final double CLOCKWISE_HALF_TURN = -Math.PI;
     // Turret angles, clockwise from forward.
     private static final double START_TURRET_DEGREES = 0.0;      // robot faces the hive
-    private static final double FAR_SIDE_TURRET_DEGREES = 180.0; // robot still faces +X, away from the hive
-    private static final double FLOWER_TURRET_DEGREES = 180.0;   // robot faces -X, away from the hive
+    // Was 180: now 10 deg further clockwise. 190 clockwise is past the 180 deg travel limit, so the
+    // turret reaches the same direction the other way round, at -170.
+    private static final double FLOWER_TURRET_DEGREES = -170.0;  // robot faces -X, away from the hive
 
-    private static final double START_RPM = 1800.0;
-    private static final double FAR_SIDE_RPM = 1700.0;
-    private static final double FLOWER_RPM = 1800.0;
+    // First shot, from the start. Was 1800.
+    private static final double START_RPM = 1700.0;
+    // Second shot, at the flower. Was 1800.
+    private static final double FLOWER_RPM = 1750.0;
 
     // Waits up to this long for the hive to flip; it stops waiting as soon as a flip is confirmed.
-    private static final double HIVE_CHECK_SECONDS = 10.0;
+    // Was 10.
+    private static final double HIVE_CHECK_SECONDS = 12.0;
     // The opposite-audience red cell's tags. These come into view when the hive flips.
     private static final int WATCHED_TAG_MIN = 30;
     private static final int WATCHED_TAG_MAX = 33;
@@ -73,12 +78,12 @@ public class AutoRedLoading extends RedAutoOpMode {
             return;
         }
 
-        // The hive counts as flipped once its tags have been seen for 1.5 s. Anything else after 10 s
-        // (tags never confirmed, or no camera frames) takes the assurance route.
+        // The hive counts as flipped once its tags have been seen for 1.5 s. Anything else after 12 s
+        // (tags never confirmed, or no camera frames) goes straight to park.
         boolean flipped = hive == HiveStatus.TAG_VISIBLE;
         telemetry.addLine(flipped
                 ? "Red Loading: hive flipped. Shooting from the start."
-                : "Red Loading: hive not flipped (" + hive + "). Going to the far side.");
+                : "Red Loading: hive not flipped (" + hive + "). Parking.");
         telemetry.update();
         runActions(flipped ? flippedRoute : notFlippedRoute);
     }
@@ -91,22 +96,15 @@ public class AutoRedLoading extends RedAutoOpMode {
         return addFlowerAndPark(path);
     }
 
+    /** The hive never flipped: no shooting, just park. The turret stays at zero, facing forward. */
     private Action buildNotFlippedRoute() {
-        TrajectoryActionBuilder path = autoActionBuilder(START_POSE)
-                .stopAndAdd(() -> {
-                    setShooterRpm(FAR_SIDE_RPM);
-                    // The turret turns around while the robot drives, facing back at the hive.
-                    setTurretPositionDegrees(FAR_SIDE_TURRET_DEGREES);
-                })
-                // Drive forward under the hive to the far side.
-                .strafeToConstantHeading(FAR_SIDE_SHOT);
-
-        path = addShot(path, true)
-                .stopAndAdd(() -> setShooterRpm(FLOWER_RPM))
-                // Drive backward under the hive, then turn around to face the flower.
-                .strafeToConstantHeading(TURN_AROUND_SPOT)
-                .turn(CLOCKWISE_HALF_TURN);
-        return addFlowerAndPark(path);
+        return autoActionBuilder(START_POSE)
+                .stopAndAdd(() -> setShooterRpm(0.0))
+                // Drive forward (+X) until in line with the park spot.
+                .strafeToConstantHeading(new Vector2d(PARK_POSITION.x, START_POSE.position.y))
+                // Strafe right (-Y, since the robot faces +X) into the park spot.
+                .strafeToConstantHeading(PARK_POSITION)
+                .build();
     }
 
     /** Starts at TURN_AROUND_SPOT facing -X. Intakes from our flower while shooting, then parks. */
@@ -131,9 +129,10 @@ public class AutoRedLoading extends RedAutoOpMode {
         return addPickupCycles(path, FLOWER_PICKUP, FLOWER_WIGGLE)
                 .waitSeconds(FLOWER_SHOT_SECONDS)
                 .stopAndAdd(this::stopScoringMechanisms)
-                .strafeToConstantHeading(PARK_EXIT)
-                // Turn the turret back to its magnet while strafing left, so TeleOp starts zeroed.
+                // Start turning the turret back to its magnet as soon as shooting ends, so it is zeroed for
+                // TeleOp before auto time runs out. It keeps turning while the robot backs out and parks.
                 .afterTime(0.0, returnTurretToMagnet())
+                .strafeToConstantHeading(PARK_EXIT)
                 .strafeToConstantHeading(PARK_POSITION)
                 .build();
     }
