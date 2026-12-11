@@ -14,6 +14,7 @@ import com.qualcomm.robotcore.hardware.TouchSensor;
 import com.qualcomm.robotcore.util.Range;
 import com.qualcomm.robotcore.util.ThreadPool;
 
+import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
 import org.firstinspires.ftc.robotcore.external.navigation.Position;
@@ -23,9 +24,6 @@ import org.firstinspires.ftc.teamcode.subsystem.Shooter;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
-import java.util.Map;
-import java.util.NavigableMap;
-import java.util.TreeMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -34,7 +32,10 @@ import java.util.concurrent.TimeUnit;
  */
 public abstract class InitOpMode extends LinearOpMode {
 
-
+    /** The ALLIANCE a TeleOp plays for. It picks the HIVE the turret aims at and the default start pose. */
+    protected enum Alliance {
+        RED, BLUE
+    }
 
     protected static final double STOPPER_CLOSED_POSITION = 0.0;
     protected static final double STOPPER_OPEN_POSITION = 0.2;
@@ -44,15 +45,22 @@ public abstract class InitOpMode extends LinearOpMode {
     protected static final double SHOOTER_MIN_RPM = 250.0;
     protected static final long SHOOTER_RPM_SAMPLE_INTERVAL_NS = 1_000_000_000L;
 
+    // The Limelight only reads hive tags: the Loading autos' hive check and TeleOp's shooter distance.
+    // It never moves the turret.
     protected static final int PIPE_ANY_HIVE = 0;
     protected static final int PIPE_RED_HIVE = 1;
     protected static final int PIPE_BLUE_HIVE = 2;
     private static final int PIPELINE_UNAVAILABLE = -1;
     private static final String LIMELIGHT_NAME = "limelight";
     private static final long MAX_RESULT_AGE_MS = 100;
-    private static final long TURRET_ENCODER_HISTORY_MS = 500;
 
-    // Increasing turret encoder counts must move the camera to the robot's right.
+    // Turret angles in this code (setTurretPositionDegrees() and the autos' turret constants) are degrees from
+    // the robot's forward direction, with 0 at the magnet. Positive turns the turret counterclockwise (to the
+    // robot's left, seen from above). The autos' tuned angles show this: Auto Red Garden's preload shot uses
+    // -90 while the robot faces the red wall, and the hive is to the robot's right there. Odometry aiming uses
+    // the same direction. If the turret ever aims at the mirror image of the hive (as far to one side as the
+    // hive is to the other), change this to -1.0.
+    private static final double TURRET_DEGREES_PER_CCW_DEGREE = 1.0;
     private static final DcMotor.Direction TURRET_MOTOR_DIRECTION = DcMotor.Direction.FORWARD;
     private static final double TURRET_GEAR_RATIO = 2.75;
     private static final double MOTOR_OUTPUT_TICKS_PER_REV = 384.5;
@@ -62,7 +70,8 @@ public abstract class InitOpMode extends LinearOpMode {
     private static final double TURRET_SPEED_FRACTION = 1.00;
     private static final int TURRET_MAX_TICKS_PER_SECOND = (int) Math.floor(
             TURRET_SPEED_FRACTION * MOTOR_OUTPUT_RPM * MOTOR_OUTPUT_TICKS_PER_REV / 60.0);
-    private static final double TURRET_DEADBAND_DEGREES = 1.0;
+    // The turret never goes more than 180 degrees either way from its zero (the magnet, where it starts). Every
+    // turret command is held inside this. In TeleOp the zero moves to the magnet each time the turret passes it.
     private static final double TURRET_TRAVEL_LIMIT_DEGREES = 180.0;
     private static final int TURRET_POSITION_TOLERANCE_TICKS = 1;
     // Returning to the magnet aims this far past zero, in case the encoder drifted, and stops at the magnet.
@@ -73,12 +82,55 @@ public abstract class InitOpMode extends LinearOpMode {
     private static final double TURRET_MANUAL_STICK_DEADBAND = 0.1;
     // TeleOp manual aiming (G2 B): the G2 left stick turns the zeroed turret this fast at most.
     private static final double TURRET_MANUAL_AIM_MAX_DEGREES_PER_SECOND = 90.0;
-    // TeleOp: passing the magnet re-zeroes the turret unless the encoder is already this close to zero.
-    private static final double TURRET_REZERO_TOLERANCE_DEGREES = 1.0;
     // Leave room for the hub's position tolerance inside the travel limit in both directions.
     private static final int TURRET_MAX_TARGET_TICKS =
             (int) Math.floor(TURRET_TRAVEL_LIMIT_DEGREES * TURRET_TICKS_PER_DEGREE)
                     - TURRET_POSITION_TOLERANCE_TICKS;
+    // Odometry aiming: when the hive is right behind the robot, the turret can reach it either way round. The
+    // turret stays at the travel limit on the side it is on until the hive is this far past that limit, so it
+    // does not swing a full turn back and forth.
+    private static final double TURRET_WRAP_HYSTERESIS_DEGREES = 5.0;
+    // Where the turret turns on the robot, measured from the robot point the odometry pose follows (inches
+    // forward and to the left). 0 and 0 mean the turret turns about that point.
+    private static final double TURRET_FORWARD_OFFSET_IN = 0.0;
+    private static final double TURRET_LEFT_OFFSET_IN = 0.0;
+
+    // HIVE geometry from the BIOBUZZ Competition Manual (section 9.6, Figures 9-2, 9-9 and 9-10), in the field
+    // coordinates Road Runner uses here, which are the official FTC ones: origin at the field center, +X toward
+    // the audience, +Y toward the blue ALLIANCE AREA, in inches. The autos use the same coordinates.
+    // - The HIVE frame is centered on the field, and the two HIVES are 25.5 in apart center to center: the red
+    //   HIVE's CELLS are centered at y = -12.75 (toward the red wall) and the blue HIVE's at y = +12.75.
+    // - Each HIVE pivots at x = 0, 43.95 in above the TILES, with one CELL toward the audience (+X) and one
+    //   toward the far wall (-X). The CELLS' outer ends are 42.91 in apart, so each opening is 21.455 in from
+    //   the pivot along the HIVE.
+    // - In the up position the HIVE is tipped 30 degrees and the CELL opening spans 53.5 in to 65.6 in above
+    //   the TILES. That puts the up opening's center 15.8 in from the pivot along X, 59.5 in above the TILES.
+    private static final double HIVE_CELL_Y = 12.75;
+    private static final double UP_CELL_OPENING_X = 15.8;
+    // The turret aims at the CELL on the robot's half of the field (+X: audience CELL, -X: far CELL). The
+    // turret must be this far past the center line (x = 0) before the aim switches to the other CELL, so it
+    // does not flip back and forth while the robot is near the line.
+    private static final double CELL_SWITCH_HYSTERESIS_IN = 3.0;
+    // The first of the 4 AprilTags on each CELL (manual section 9.9).
+    private static final int RED_FAR_CELL_FIRST_TAG = 30;
+    private static final int RED_AUDIENCE_CELL_FIRST_TAG = 34;
+    private static final int BLUE_AUDIENCE_CELL_FIRST_TAG = 38;
+    private static final int BLUE_FAR_CELL_FIRST_TAG = 42;
+
+    // TeleOp start pose when no auto ran: red at (61, -17) with the robot's right side facing the hive, which
+    // means facing the red wall (-Y). Blue is the red pose turned 180 degrees about the field center, like the
+    // blue autos (manual section 9.3): (-61, 17) facing the blue wall (+Y), right side toward the hive.
+    private static final Pose2d RED_TELEOP_DEFAULT_START = new Pose2d(61, -17, Math.toRadians(-90));
+    private static final Pose2d BLUE_TELEOP_DEFAULT_START = new Pose2d(-61, 17, Math.toRadians(90));
+
+    // TeleOp odometry reset spots: park the robot on one and press the G1 D-pad to set the odometry to it.
+    // Red D-pad right: (36, -61) facing +Y, toward the side of the hive.
+    // Red D-pad left: (-61, -36) facing +X, toward the opening of the hive's far CELL.
+    // Blue uses the red spots turned 180 degrees about the field center.
+    private static final Pose2d RED_RESET_DPAD_RIGHT = new Pose2d(36, -61, Math.toRadians(90));
+    private static final Pose2d RED_RESET_DPAD_LEFT = new Pose2d(-61, -36, Math.toRadians(0));
+    private static final Pose2d BLUE_RESET_DPAD_RIGHT = new Pose2d(-36, 61, Math.toRadians(-90));
+    private static final Pose2d BLUE_RESET_DPAD_LEFT = new Pose2d(61, 36, Math.toRadians(180));
 
     protected DcMotorEx intakeMotor;
     protected DcMotorEx transferMotor;
@@ -91,16 +143,18 @@ public abstract class InitOpMode extends LinearOpMode {
     // TeleOp: the zero came from the auto rather than the magnet, so the magnet should still replace it.
     private boolean turretZeroFromAuto;
     private Limelight3A limelight;
-    private int requestedPipeline;
+    private boolean limelightRequested;
+    private int requestedPipeline = PIPELINE_UNAVAILABLE;
     private ScheduledExecutorService limelightStatusPoller;
     private volatile int runningLimelightPipeline = PIPELINE_UNAVAILABLE;
-    private int trackedTagId = -1;
+    private int distanceTagId = -1;
     private double hiveDistanceMeters = Double.NaN;
-    private final NavigableMap<Long, Integer> turretEncoderHistory = new TreeMap<>();
-    private double lastTurretFrameTimestamp = Double.NaN;
-    private long lastTurretFrameReceivedNanos;
     private boolean turretVelocityCommanded;
+    private int commandedTurretTicks;
     private boolean turretManualControl;
+    // TeleOp backup before the turret is zeroed: the encoder reading when TeleOp started, which the travel
+    // limits are counted from until the turret reaches the magnet.
+    private int turretBackupStartTicks;
     private boolean turretAutoTracking = true;
     private boolean turretManualAimMoving;
     // Starts true so a turret already on the magnet at start does not count as just reaching it.
@@ -108,6 +162,18 @@ public abstract class InitOpMode extends LinearOpMode {
     private int turretRezeroCount;
     private double lastTurretRezeroDegrees = Double.NaN;
     private int turretReturnTargetTicks;
+
+    // The odometry pose an auto ended at, for the next TeleOp. Like turretZeroSavedByAuto, it lasts until the
+    // robot app restarts (power cycle).
+    private static volatile AutoEndPose autoEndPose;
+    // TeleOp odometry and aiming.
+    private boolean teleOpOdometry;
+    private Alliance alliance = Alliance.RED;
+    private boolean aimAtAudienceCell;
+    private boolean resetDpadRightWasPressed;
+    private boolean resetDpadLeftWasPressed;
+    private String lastOdometryReset = "none yet";
+
     protected Servo flowerRampServo;
     protected Servo stopperServo;
     protected Servo lightLeft;
@@ -177,10 +243,19 @@ public abstract class InitOpMode extends LinearOpMode {
 
     }
 
-    protected void initializeTurretTracking(int pipeline) {
-        requestedPipeline = pipeline;
+    /** Sets up the turret motor. Call once, after initialize(). */
+    protected void initializeTurret() {
         turretMotor.setDirection(TURRET_MOTOR_DIRECTION);
         turretMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+    }
+
+    /**
+     * Starts the Limelight on a hive pipeline. It only reads hive tags; it never moves the turret.
+     * Does nothing more if no Limelight is configured.
+     */
+    protected void startLimelight(int pipeline) {
+        requestedPipeline = pipeline;
+        limelightRequested = true;
 
         limelight = hardwareMap.tryGet(Limelight3A.class, LIMELIGHT_NAME);
         if (limelight == null) {
@@ -224,17 +299,21 @@ public abstract class InitOpMode extends LinearOpMode {
     /**
      * Watches for the turret's magnetic home position during the OpMode init period.
      * The turret should be positioned at the magnet before the match starts.
+     * In TeleOp it also shows the odometry start pose (see initializeTeleOpOdometry()).
      */
     protected void waitForTurretZeroAtMagnet() {
         while (!isStarted() && !isStopRequested()) {
             zeroTurretIfAtMagnet();
 
+            if (teleOpOdometry) {
+                addTeleOpStartPoseTelemetry();
+            }
             telemetry.addData("Turret zero", turretZeroFromAuto
                     ? "Saved from auto (the magnet will re-zero it)"
                     : turretZeroedAtMagnet
                     ? "Set at magnet (encoder = 0)"
                     : "Waiting for magnet position");
-            telemetry.addData("Turret encoder (ticks)", sampleTurretEncoder());
+            telemetry.addData("Turret encoder (ticks)", turretMotor.getCurrentPosition());
             addLimelightPipelineTelemetry();
             telemetry.update();
             idle();
@@ -269,8 +348,8 @@ public abstract class InitOpMode extends LinearOpMode {
     }
 
     /**
-     * TeleOp: call after initializeTurretTracking() and before waitForTurretZeroAtMagnet(). Keeps the zero
-     * an auto saved, so Limelight tracking works from the start even when the turret is not on the magnet.
+     * TeleOp: call after initializeTurret() and before waitForTurretZeroAtMagnet(). Keeps the zero an auto
+     * saved, so odometry aiming works from the start even when the turret is not on the magnet.
      * The magnet still re-zeroes it, during INIT or whenever the turret passes it.
      */
     protected void useTurretZeroFromAuto() {
@@ -291,7 +370,6 @@ public abstract class InitOpMode extends LinearOpMode {
         turretMotor.setMode(DcMotorEx.RunMode.RUN_TO_POSITION);
         turretZeroedAtMagnet = true;
         turretZeroFromAuto = true;
-        sampleTurretEncoder();
     }
 
     private void resetTurretEncoderAtMagnet() {
@@ -302,16 +380,19 @@ public abstract class InitOpMode extends LinearOpMode {
         turretMotor.setTargetPosition(0);
         turretMotor.setMode(DcMotorEx.RunMode.RUN_TO_POSITION);
         turretZeroedAtMagnet = true;
-        sampleTurretEncoder();
     }
 
     protected boolean isTurretHomed() {
         return turretZeroedAtMagnet;
     }
 
-    protected void setTurretPositionDegrees(double clockwiseDegrees) {
+    /**
+     * Turns the zeroed turret to this angle from forward, in degrees. Positive is counterclockwise; see
+     * TURRET_DEGREES_PER_CCW_DEGREE.
+     */
+    protected void setTurretPositionDegrees(double degrees) {
         if (turretZeroedAtMagnet) {
-            commandTurretPosition(boundTurretTarget(clockwiseDegrees * TURRET_TICKS_PER_DEGREE));
+            commandTurretPosition(boundTurretTarget(degrees * TURRET_TICKS_PER_DEGREE));
         }
     }
 
@@ -353,8 +434,9 @@ public abstract class InitOpMode extends LinearOpMode {
 
     /**
      * TeleOp backup for when the turret was not zeroed during INIT: the stick turns the turret slowly
-     * (right = clockwise). When the turret reaches the magnet the zero is set and Limelight tracking
-     * takes over. Does nothing once the turret is zeroed. Call after updateTurretTracking().
+     * (stick right = positive turret degrees), no more than 180 degrees either way from where it was when
+     * TeleOp started. When the turret reaches the magnet the zero is set and odometry aiming takes over.
+     * Does nothing once the turret is zeroed. Call after updateTurretOdometryAim().
      */
     protected void updateTurretManualBackup(double stickX) {
         if (turretZeroedAtMagnet) {
@@ -363,16 +445,27 @@ public abstract class InitOpMode extends LinearOpMode {
         if (turretLimitSwitch.isPressed()) {
             resetTurretEncoderAtMagnet();
             turretManualControl = false;
-            telemetry.addData("Turret", "Zero set at magnet. Tracking on.");
+            turretVelocityCommanded = false;
+            telemetry.addData("Turret", "Zero set at magnet. Odometry aiming on.");
             return;
         }
         if (!turretManualControl) {
+            // The first TeleOp loop: the limits count from here until the turret reaches the magnet.
+            turretBackupStartTicks = turretMotor.getCurrentPosition();
             turretMotor.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
             turretManualControl = true;
         }
         double stick = Math.abs(stickX) < TURRET_MANUAL_STICK_DEADBAND ? 0.0 : Range.clip(stickX, -1.0, 1.0);
+        int ticksFromStart = turretMotor.getCurrentPosition() - turretBackupStartTicks;
+        boolean atLimit = (stick > 0.0 && ticksFromStart >= TURRET_MAX_TARGET_TICKS)
+                || (stick < 0.0 && ticksFromStart <= -TURRET_MAX_TARGET_TICKS);
+        if (atLimit) {
+            stick = 0.0;
+        }
         turretMotor.setVelocity(stick * TURRET_MANUAL_MAX_DEGREES_PER_SECOND * TURRET_TICKS_PER_DEGREE);
-        telemetry.addData("Turret", "NOT ZEROED: G2 left stick turns it to the magnet");
+        telemetry.addData("Turret", atLimit
+                ? "NOT ZEROED: 180 deg limit reached, turn the other way to find the magnet"
+                : "NOT ZEROED: G2 left stick turns it to the magnet");
     }
 
     protected LLResult getFreshLimelightResult() {
@@ -384,54 +477,158 @@ public abstract class InitOpMode extends LinearOpMode {
         return ageMs >= 0 && ageMs <= MAX_RESULT_AGE_MS ? result : null;
     }
 
-    protected void updateTurretTracking() {
-        int currentTicks = sampleTurretEncoder();
-        telemetry.addData("Turret encoder (ticks)", currentTicks);
-        addLimelightPipelineTelemetry();
-        FiducialResult target = null;
-        StringBuilder tagIds = new StringBuilder();
-        LLResult result = getFreshLimelightResult();
-        if (result != null && result.isValid()) {
-            for (FiducialResult tag : result.getFiducialResults()) {
-                int id = tag.getFiducialId();
-                if (!isHiveTag(id)) {
-                    telemetry.addData("Warning: unexpected tag ID", id);
-                    continue;
-                }
-                if (tagIds.length() > 0) {
-                    tagIds.append(", ");
-                }
-                tagIds.append(id);
+    /**
+     * Autos: call during INIT, before anything can fail. A new auto makes an earlier auto's end pose out of
+     * date, even if this auto never starts.
+     */
+    protected static void clearAutoEndPose() {
+        autoEndPose = null;
+    }
 
-                // Keep the current tag in view when possible, or pick the largest new tag.
-                if (Double.isFinite(tag.getTargetXDegrees())
-                        && (target == null || id == trackedTagId
-                        || (target.getFiducialId() != trackedTagId
-                        && tag.getTargetArea() > target.getTargetArea()))) {
-                    target = tag;
-                }
-            }
-        }
+    /**
+     * Autos: saves the current odometry pose for the next TeleOp, replacing the one saved before. Autos call it
+     * every 0.1 s while running and once more when they end, but only after the start pose is set, so the
+     * odometry is on the field. It does not read the hardware; call drive.updatePoseEstimate() first.
+     */
+    protected void saveAutoEndPoseForTeleOp(String autoName) {
+        autoEndPose = new AutoEndPose(drive.localizer.getPose(), autoName);
+    }
 
-        boolean tagSeen = tagIds.length() > 0;
-        telemetry.addData("Tag seen", tagSeen ? "Yes" : "No");
-        telemetry.addData("Tag IDs", tagSeen ? tagIds.toString() : "None");
+    /**
+     * TeleOp: call during INIT, before waitForTurretZeroAtMagnet(). If an auto saved a final pose, the odometry
+     * starts from it. If not, it starts from this alliance's default start pose.
+     */
+    protected void initializeTeleOpOdometry(Alliance teleOpAlliance) {
+        alliance = teleOpAlliance;
+        teleOpOdometry = true;
+    }
 
-        trackedTagId = target == null ? -1 : target.getFiducialId();
-        double tx = target == null ? Double.NaN : target.getTargetXDegrees();
-        double ty = target == null ? Double.NaN : target.getTargetYDegrees();
-        telemetry.addData("Tracking tag", target == null ? "None" : String.valueOf(trackedTagId));
-        addTagAngleTelemetry("tx (deg)", tx);
-        addTagAngleTelemetry("ty (deg)", ty);
-        hiveDistanceMeters = tagDistanceMeters(target);
-        addTagDistanceTelemetry(hiveDistanceMeters);
-        // In manual aiming the tag is still read (for the distance), but the stick moves the turret.
-        if (turretAutoTracking) {
-            commandTurret(result, tx, currentTicks);
+    private void addTeleOpStartPoseTelemetry() {
+        AutoEndPose saved = autoEndPose;
+        Pose2d start = teleOpStartPose();
+        telemetry.addData("Start pose", "(%.1f, %.1f) at %.0f deg", start.position.x, start.position.y,
+                Math.toDegrees(start.heading.toDouble()));
+        if (saved == null) {
+            telemetry.addData("Start pose from", "DEFAULT (no final pose from an auto)");
+        } else {
+            telemetry.addData("Start pose from", "END OF %s, saved %.0f s ago",
+                    saved.autoName, (System.nanoTime() - saved.savedNanos) / 1e9);
         }
     }
 
-    /** TeleOp: true lets the Limelight aim the turret; false hands it to updateTurretManualAim(). */
+    /** The auto's final pose if there is one, otherwise this alliance's default start pose. */
+    private Pose2d teleOpStartPose() {
+        AutoEndPose saved = autoEndPose;
+        if (saved != null) {
+            return saved.pose;
+        }
+        return alliance == Alliance.RED ? RED_TELEOP_DEFAULT_START : BLUE_TELEOP_DEFAULT_START;
+    }
+
+    /** TeleOp: call right after START. Sets the odometry to the start pose shown during INIT. */
+    protected void startTeleOpOdometry() {
+        Pose2d start = teleOpStartPose();
+        // Read the Pinpoint first, so the start pose applies from its current reading.
+        drive.updatePoseEstimate();
+        drive.localizer.setPose(start);
+        // An auto's end pose is for one TeleOp only. A later TeleOp without a new auto uses the default.
+        autoEndPose = null;
+        aimAtAudienceCell = turretFieldX(start) >= 0.0;
+    }
+
+    /**
+     * TeleOp: call every loop, right after drive.updatePoseEstimate(). When G1 presses D-pad right or left,
+     * the robot is on that reset spot, so the odometry is set to it (see RED_RESET_DPAD_RIGHT).
+     */
+    protected void updateOdometryResetButtons() {
+        boolean right = gamepad1.dpad_right;
+        boolean left = gamepad1.dpad_left;
+        Pose2d reset = null;
+        String button = null;
+        if (right && !resetDpadRightWasPressed) {
+            reset = alliance == Alliance.RED ? RED_RESET_DPAD_RIGHT : BLUE_RESET_DPAD_RIGHT;
+            button = "D-pad right";
+        } else if (left && !resetDpadLeftWasPressed) {
+            reset = alliance == Alliance.RED ? RED_RESET_DPAD_LEFT : BLUE_RESET_DPAD_LEFT;
+            button = "D-pad left";
+        }
+        resetDpadRightWasPressed = right;
+        resetDpadLeftWasPressed = left;
+
+        if (reset != null) {
+            drive.localizer.setPose(reset);
+            lastOdometryReset = String.format("%s to (%.0f, %.0f) at %.0f deg", button, reset.position.x,
+                    reset.position.y, Math.toDegrees(reset.heading.toDouble()));
+        }
+        telemetry.addData("Last odometry reset (G1 D-pad)", lastOdometryReset);
+    }
+
+    /**
+     * TeleOp: call every loop, after drive.updatePoseEstimate(), with drive.localizer.getPose(). Aims the
+     * turret at this alliance's HIVE CELL on the robot's half of the field (audience half or far half), at
+     * where that CELL's opening is in the up position, whether the CELL is up or down right now. During manual
+     * aiming (G2 B), or before the turret is zeroed, it only shows the aim and does not move the turret.
+     */
+    protected void updateTurretOdometryAim(Pose2d pose) {
+        double heading = pose.heading.toDouble();
+        double turretX = turretFieldX(pose);
+        double turretY = pose.position.y + TURRET_FORWARD_OFFSET_IN * Math.sin(heading)
+                + TURRET_LEFT_OFFSET_IN * Math.cos(heading);
+        if (turretX > CELL_SWITCH_HYSTERESIS_IN) {
+            aimAtAudienceCell = true;
+        } else if (turretX < -CELL_SWITCH_HYSTERESIS_IN) {
+            aimAtAudienceCell = false;
+        }
+
+        double cellX = aimAtAudienceCell ? UP_CELL_OPENING_X : -UP_CELL_OPENING_X;
+        double cellY = alliance == Alliance.RED ? -HIVE_CELL_Y : HIVE_CELL_Y;
+        double dx = cellX - turretX;
+        double dy = cellY - turretY;
+        // The hive's direction from the turret, counterclockwise from the robot's forward direction.
+        double ccwDegrees = AngleUnit.normalizeDegrees(Math.toDegrees(Math.atan2(dy, dx) - heading));
+        double aimDegrees = AngleUnit.normalizeDegrees(TURRET_DEGREES_PER_CCW_DEGREE * ccwDegrees);
+
+        telemetry.addData("Odometry pose", "(%.1f, %.1f) at %.0f deg",
+                pose.position.x, pose.position.y, Math.toDegrees(heading));
+        telemetry.addData("Aiming at", "%s %s CELL (%.1f, %.1f), %.1f in away",
+                alliance, aimAtAudienceCell ? "AUDIENCE" : "FAR", cellX, cellY, Math.hypot(dx, dy));
+
+        if (!turretAutoTracking || !turretZeroedAtMagnet) {
+            return;
+        }
+        int targetTicks = turretTargetTicks(aimDegrees);
+        double targetDegrees = targetTicks / TURRET_TICKS_PER_DEGREE;
+        telemetry.addData("Turret target (deg)", "%.1f%s", targetDegrees,
+                Math.abs(AngleUnit.normalizeDegrees(targetDegrees - aimDegrees)) > 1.0
+                        ? " (travel limit, hive is " + String.format("%.1f", aimDegrees) + ")" : "");
+        if (!turretVelocityCommanded || targetTicks != commandedTurretTicks) {
+            commandTurretPosition(targetTicks);
+        }
+    }
+
+    /** Field x of the turret's turning point, for this robot pose. */
+    private static double turretFieldX(Pose2d pose) {
+        double heading = pose.heading.toDouble();
+        return pose.position.x + TURRET_FORWARD_OFFSET_IN * Math.cos(heading)
+                - TURRET_LEFT_OFFSET_IN * Math.sin(heading);
+    }
+
+    /**
+     * Encoder target for a turret angle in (-180, 180]. Within the travel limits there is only one way to point
+     * there, except right behind the robot, where the turret keeps to the side it is on (see
+     * TURRET_WRAP_HYSTERESIS_DEGREES).
+     */
+    private int turretTargetTicks(double aimDegrees) {
+        double limitDegrees = TURRET_MAX_TARGET_TICKS / TURRET_TICKS_PER_DEGREE;
+        double currentDegrees = turretMotor.getCurrentPosition() / TURRET_TICKS_PER_DEGREE;
+        // The same direction, counted the shortest way round from where the turret is now.
+        double nearestDegrees = currentDegrees + AngleUnit.normalizeDegrees(aimDegrees - currentDegrees);
+        double degrees = Math.abs(nearestDegrees) <= limitDegrees + TURRET_WRAP_HYSTERESIS_DEGREES
+                ? nearestDegrees : aimDegrees;
+        return boundTurretTarget(degrees * TURRET_TICKS_PER_DEGREE);
+    }
+
+    /** TeleOp: true lets odometry aim the turret; false hands it to updateTurretManualAim(). */
     protected void setTurretAutoTracking(boolean autoTracking) {
         if (autoTracking == turretAutoTracking) {
             return;
@@ -446,9 +643,9 @@ public abstract class InitOpMode extends LinearOpMode {
     }
 
     /**
-     * TeleOp manual aiming for a zeroed turret: the stick turns it (right = clockwise) no farther than the
-     * travel limits, and it holds where it is when the stick is released. Does nothing while auto tracking,
-     * or before the turret is zeroed (updateTurretManualBackup() handles that case).
+     * TeleOp manual aiming for a zeroed turret: the stick turns it no farther than the travel limits, and it
+     * holds where it is when the stick is released. Does nothing while odometry aiming, or before the turret
+     * is zeroed (updateTurretManualBackup() handles that case).
      */
     protected void updateTurretManualAim(double stickX) {
         if (turretAutoTracking || !turretZeroedAtMagnet) {
@@ -470,9 +667,9 @@ public abstract class InitOpMode extends LinearOpMode {
     }
 
     /**
-     * TeleOp: call every loop. Each time the turret swings onto the magnet switch, that spot becomes the
-     * new zero, so encoder drift cannot build up during the match. Skipped when the encoder already reads
-     * within TURRET_REZERO_TOLERANCE_DEGREES of zero there, to avoid stopping the turret for nothing.
+     * TeleOp: call every loop, before the turret is aimed. Every time the turret passes the magnet switch,
+     * that spot becomes the new zero, so encoder drift cannot build up during the match. The 180 degree
+     * travel limits count from that zero.
      */
     protected void updateTurretMagnetRezero() {
         boolean pressed = turretLimitSwitch.isPressed();
@@ -480,16 +677,11 @@ public abstract class InitOpMode extends LinearOpMode {
         turretSwitchWasPressed = pressed;
         if (justReachedMagnet && turretZeroedAtMagnet) {
             int oldTicks = turretMotor.getCurrentPosition();
-            if (Math.abs(oldTicks) > TURRET_REZERO_TOLERANCE_DEGREES * TURRET_TICKS_PER_DEGREE) {
-                // Move the saved encoder samples onto the new zero so Limelight tracking stays smooth.
-                for (Map.Entry<Long, Integer> sample : turretEncoderHistory.entrySet()) {
-                    sample.setValue(sample.getValue() - oldTicks);
-                }
-                resetTurretEncoderAtMagnet();
-                turretVelocityCommanded = false;
-                turretRezeroCount++;
-                lastTurretRezeroDegrees = oldTicks / TURRET_TICKS_PER_DEGREE;
-            }
+            resetTurretEncoderAtMagnet();
+            // Aiming sends the turret its target again on this same loop, measured from the new zero.
+            turretVelocityCommanded = false;
+            turretRezeroCount++;
+            lastTurretRezeroDegrees = oldTicks / TURRET_TICKS_PER_DEGREE;
         }
         if (turretRezeroCount == 0) {
             telemetry.addData("Turret magnet re-zeros", "0");
@@ -497,93 +689,6 @@ public abstract class InitOpMode extends LinearOpMode {
             telemetry.addData("Turret magnet re-zeros", "%d (last was off by %.1f deg)",
                     turretRezeroCount, lastTurretRezeroDegrees);
         }
-    }
-
-    private int sampleTurretEncoder() {
-        int ticks = turretMotor.getCurrentPosition();
-        if (turretZeroedAtMagnet) {
-            long nowNanos = System.nanoTime();
-            turretEncoderHistory.put(nowNanos, ticks);
-            turretEncoderHistory.headMap(
-                    nowNanos - TimeUnit.MILLISECONDS.toNanos(TURRET_ENCODER_HISTORY_MS), false).clear();
-        }
-        return ticks;
-    }
-
-    private double turretTicksAt(long captureTimeNanos) {
-        Map.Entry<Long, Integer> before = turretEncoderHistory.floorEntry(captureTimeNanos);
-        if (before == null) {
-            return Double.NaN;
-        }
-        Map.Entry<Long, Integer> after = turretEncoderHistory.higherEntry(before.getKey());
-        if (after == null) {
-            return before.getValue();
-        }
-
-        double fraction = (double) (captureTimeNanos - before.getKey())
-                / (after.getKey() - before.getKey());
-        return before.getValue() + fraction * ((double) after.getValue() - before.getValue());
-    }
-
-    private void commandTurret(LLResult result, double tx, int currentTicks) {
-        if (!turretZeroedAtMagnet || result == null || !Double.isFinite(tx)) {
-            stopTurretMotor();
-            if (!turretZeroedAtMagnet) {
-                telemetry.addData("Turret", "Not zeroed: tracking off until it reaches the magnet");
-            }
-            return;
-        }
-
-        double frameTimestamp = result.getTimestamp();
-        long resultAgeMs = result.getStaleness();
-        long nowNanos = System.nanoTime();
-        if (!Double.isFinite(frameTimestamp) || frameTimestamp <= 0.0) {
-            stopTurretMotor();
-            telemetry.addData("Turret", "Limelight frame timestamp unavailable");
-            return;
-        }
-        if (resultAgeMs < 0 || resultAgeMs > MAX_RESULT_AGE_MS) {
-            stopTurretMotor();
-            return;
-        }
-        if (frameTimestamp == lastTurretFrameTimestamp) {
-            // A new HTTP response can still contain the same camera frame.
-            if (nowNanos - lastTurretFrameReceivedNanos > TimeUnit.MILLISECONDS.toNanos(MAX_RESULT_AGE_MS)) {
-                stopTurretMotor();
-                telemetry.addData("Turret", "Waiting for a new Limelight frame");
-            }
-            return;
-        }
-        lastTurretFrameTimestamp = frameTimestamp;
-        lastTurretFrameReceivedNanos = nowNanos - TimeUnit.MILLISECONDS.toNanos(resultAgeMs);
-
-        // Estimate capture time in the same clock used for the encoder samples.
-        double cameraLatencyMs = result.getCaptureLatency() + result.getTargetingLatency();
-        if (!Double.isFinite(cameraLatencyMs) || cameraLatencyMs < 0.0
-                || cameraLatencyMs + resultAgeMs > TURRET_ENCODER_HISTORY_MS) {
-            stopTurretMotor();
-            return;
-        }
-        long captureTimeNanos = lastTurretFrameReceivedNanos - Math.round(cameraLatencyMs * 1_000_000.0);
-        double captureTicks = turretTicksAt(captureTimeNanos);
-        if (!Double.isFinite(captureTicks)) {
-            stopTurretMotor();
-            return;
-        }
-
-        double requestedTicks = captureTicks + tx * TURRET_TICKS_PER_DEGREE;
-        if (Math.abs(requestedTicks - currentTicks) <= TURRET_DEADBAND_DEGREES * TURRET_TICKS_PER_DEGREE) {
-            stopTurretMotor();
-            return;
-        }
-        int targetTicks = boundTurretTarget(requestedTicks);
-        if (targetTicks == currentTicks) {
-            stopTurretMotor();
-            telemetry.addData("Turret", "Travel limit reached");
-            return;
-        }
-
-        commandTurretPosition(targetTicks);
     }
 
     private int boundTurretTarget(double requestedTicks) {
@@ -594,6 +699,7 @@ public abstract class InitOpMode extends LinearOpMode {
     private void commandTurretPosition(int targetTicks) {
         // The bounded position controls direction and limits travel between OpMode loops.
         turretVelocityCommanded = true;
+        commandedTurretTicks = targetTicks;
         turretMotor.setTargetPosition(targetTicks);
         turretMotor.setVelocity(TURRET_MAX_TICKS_PER_SECOND);
     }
@@ -606,7 +712,8 @@ public abstract class InitOpMode extends LinearOpMode {
         }
     }
 
-    protected void stopTurretTracking() {
+    /** Stops the turret motor and the Limelight. Call from a finally block when the OpMode ends. */
+    protected void stopTurretAndLimelight() {
         try {
             stopTurretMotor();
         } finally {
@@ -632,17 +739,71 @@ public abstract class InitOpMode extends LinearOpMode {
         }
     }
 
-    private void addTagAngleTelemetry(String caption, double degrees) {
-        if (Double.isFinite(degrees)) {
-            telemetry.addData(caption, "%.2f", degrees);
-        } else {
-            telemetry.addData(caption, "Unavailable");
-        }
+    /** True for the 4 tags on the CELL the turret aims at (see updateTurretOdometryAim()). */
+    private boolean isAimedCellTag(int id) {
+        int firstTag = alliance == Alliance.RED
+                ? (aimAtAudienceCell ? RED_AUDIENCE_CELL_FIRST_TAG : RED_FAR_CELL_FIRST_TAG)
+                : (aimAtAudienceCell ? BLUE_AUDIENCE_CELL_FIRST_TAG : BLUE_FAR_CELL_FIRST_TAG);
+        return id >= firstTag && id <= firstTag + 3;
     }
 
     /**
-     * Camera-to-tag distance in meters to the hive tag the turret tracked on the last
-     * updateTurretTracking() call, or NaN if no hive tag was in view.
+     * TeleOp: call every loop. Reads the Limelight's distance to a hive tag for the shooter's auto speed
+     * only; the camera never moves the turret. While odometry aims the turret, only the tags on the aimed
+     * CELL count, so the distance belongs to the CELL being shot at. During manual aiming, or before the
+     * turret is zeroed, any of this alliance's hive tags count. getHiveDistanceMeters() returns the result.
+     */
+    protected void updateHiveDistance() {
+        addLimelightPipelineTelemetry();
+        boolean aimedCellOnly = teleOpOdometry && turretAutoTracking && turretZeroedAtMagnet;
+        FiducialResult target = null;
+        double targetDistance = Double.NaN;
+        StringBuilder tagIds = new StringBuilder();
+        LLResult result = getFreshLimelightResult();
+        if (result != null && result.isValid()) {
+            for (FiducialResult tag : result.getFiducialResults()) {
+                int id = tag.getFiducialId();
+                if (!isHiveTag(id)) {
+                    telemetry.addData("Warning: unexpected tag ID", id);
+                    continue;
+                }
+                if (tagIds.length() > 0) {
+                    tagIds.append(", ");
+                }
+                tagIds.append(id);
+                if (aimedCellOnly && !isAimedCellTag(id)) {
+                    continue;
+                }
+                double distance = tagDistanceMeters(tag);
+                if (!Double.isFinite(distance)) {
+                    continue;
+                }
+
+                // Keep the same tag while it stays in view, so the distance does not jump between tags.
+                // Otherwise pick the largest tag.
+                if (target == null || id == distanceTagId
+                        || (target.getFiducialId() != distanceTagId
+                        && tag.getTargetArea() > target.getTargetArea())) {
+                    target = tag;
+                    targetDistance = distance;
+                }
+            }
+        }
+
+        boolean tagSeen = tagIds.length() > 0;
+        telemetry.addData("Tag seen", tagSeen ? "Yes" : "No");
+        telemetry.addData("Tag IDs", tagSeen ? tagIds.toString() : "None");
+
+        distanceTagId = target == null ? -1 : target.getFiducialId();
+        telemetry.addData("Distance tag", target == null
+                ? (aimedCellOnly ? "None on the aimed CELL" : "None") : String.valueOf(distanceTagId));
+        hiveDistanceMeters = targetDistance;
+        addTagDistanceTelemetry(hiveDistanceMeters);
+    }
+
+    /**
+     * Camera-to-tag distance in meters to the hive tag picked on the last updateHiveDistance() call, or NaN
+     * if no suitable hive tag was in view.
      */
     protected double getHiveDistanceMeters() {
         return hiveDistanceMeters;
@@ -669,6 +830,9 @@ public abstract class InitOpMode extends LinearOpMode {
     }
 
     private void addLimelightPipelineTelemetry() {
+        if (!limelightRequested) {
+            return;
+        }
         telemetry.addData("Pipeline picked", "%d %s", requestedPipeline, pipelineName(requestedPipeline));
         if (limelight == null) {
             telemetry.addData("Pipeline running", "Configure Limelight3A as " + LIMELIGHT_NAME);
@@ -695,6 +859,19 @@ public abstract class InitOpMode extends LinearOpMode {
                 return "BlueHive";
             default:
                 return "Unknown";
+        }
+    }
+
+    /** The odometry pose an auto ended at, kept for the next TeleOp. */
+    private static final class AutoEndPose {
+        final Pose2d pose;
+        final String autoName;
+        final long savedNanos;
+
+        AutoEndPose(Pose2d pose, String autoName) {
+            this.pose = pose;
+            this.autoName = autoName;
+            this.savedNanos = System.nanoTime();
         }
     }
 }

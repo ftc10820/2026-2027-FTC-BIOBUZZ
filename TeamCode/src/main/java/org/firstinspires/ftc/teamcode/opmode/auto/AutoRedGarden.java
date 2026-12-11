@@ -10,11 +10,6 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 
 @Autonomous(name = "Auto Red Garden", group = "Auto")
 public class AutoRedGarden extends AllianceAutoOpMode {
-    @Override
-    protected int hivePipeline() {
-        return PIPE_RED_HIVE;
-    }
-
     // Road Runner headings are counterclockwise from +X. The garden is toward -Y.
     private static final double CLOCKWISE_QUARTER_TURN = -Math.PI / 2.0;
     private static final Pose2d START_POSE = new Pose2d(60, -14, CLOCKWISE_QUARTER_TURN);

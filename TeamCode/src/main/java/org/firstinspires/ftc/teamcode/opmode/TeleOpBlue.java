@@ -46,10 +46,15 @@ public class TeleOpBlue extends InitOpMode {
     public void runOpMode() {
         initialize();
         try {
-            initializeTurretTracking(PIPE_BLUE_HIVE);
+            initializeTurret();
+            // The Limelight only measures the hive tag distance for the auto shooter speed. Odometry aims
+            // the turret.
+            startLimelight(PIPE_BLUE_HIVE);
+            // Odometry starts from where the auto ended, or from the default start pose if no auto ran.
+            initializeTeleOpOdometry(Alliance.BLUE);
             runDriverControls();
         } finally {
-            stopTurretTracking();
+            stopTurretAndLimelight();
         }
     }
 
@@ -59,7 +64,7 @@ public class TeleOpBlue extends InitOpMode {
         // Auto speed picks the RPM from the hive tag distance and battery; G2 X switches to manual.
         boolean autoSpeed = true;
         boolean xWasPressed = false;
-        // G2 B switches the turret between Limelight tracking (the default) and manual aiming.
+        // G2 B switches the turret between odometry aiming (the default) and manual aiming.
         boolean bWasPressed = false;
         // Manual speed only: the D-pad sets this RPM.
         double manualRpm = SHOOTER_START_RPM;
@@ -71,14 +76,16 @@ public class TeleOpBlue extends InitOpMode {
         boolean flowerRampAtPositionHalf = true;
         boolean leftBumperWasPressed = false;
 
-        // Keep the turret zero from auto, so tracking works even if the turret is not on the magnet.
+        // Keep the turret zero from auto, so aiming works even if the turret is not on the magnet.
         // The magnet still re-zeroes it, during INIT or whenever the turret passes it.
         useTurretZeroFromAuto();
+        // INIT: also shows the odometry start pose: the auto's final pose, or the default if there is none.
         waitForTurretZeroAtMagnet();
         waitForStart();
         if (isStopRequested()) {
             return;
         }
+        startTeleOpOdometry();
 
         int opModeCtr = 0 ;
         while (opModeIsActive()) {
@@ -123,22 +130,28 @@ public class TeleOpBlue extends InitOpMode {
                 // Top of the screen: the speed the shooter is set to shoot at. Filled in below.
                 Telemetry.Item intendedSpeedLine = telemetry.addData("SHOOTER RPM intended / actual", "");
 
-                // Controller 2 B switches the turret between Limelight tracking and manual aiming.
+                // Controller 2 B switches the turret between odometry aiming and manual aiming.
                 boolean bPressed = gamepad2.b;
                 if (bPressed && !bWasPressed) {
                     setTurretAutoTracking(!isTurretAutoTracking());
                 }
                 bWasPressed = bPressed;
                 telemetry.addData("Turret aim (G2 B)", isTurretAutoTracking()
-                        ? "AUTO: Limelight tracking" : "MANUAL: G2 left stick");
+                        ? "AUTO: odometry aiming" : "MANUAL: G2 left stick");
 
+                // Where the robot is on the field, for aiming the turret.
+                drive.updatePoseEstimate();
+                // G1 D-pad right/left: the robot is on a reset spot, so set the odometry to it.
+                updateOdometryResetButtons();
                 // Any time the turret passes the magnet, that becomes the new zero.
                 updateTurretMagnetRezero();
-                // Track the hive first so this loop's tag distance sets this loop's shooter speed.
-                updateTurretTracking();
+                // Aim at our hive's CELL on the robot's half of the field (its up position).
+                updateTurretOdometryAim(drive.localizer.getPose());
                 updateTurretManualAim(gamepad2.left_stick_x);
                 // Backup if the turret was not zeroed: G2 left stick turns it until it reaches the magnet.
                 updateTurretManualBackup(gamepad2.left_stick_x);
+                // Read the hive tag distance first so this loop's distance sets this loop's shooter speed.
+                updateHiveDistance();
 
                 // Controller 2 X switches between auto speed and manual speed once per press.
                 boolean xPressed = gamepad2.x;
