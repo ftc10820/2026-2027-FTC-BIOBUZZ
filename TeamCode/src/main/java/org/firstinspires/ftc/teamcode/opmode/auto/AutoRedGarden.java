@@ -17,7 +17,10 @@ public class AutoRedGarden extends AllianceAutoOpMode {
 
     // Road Runner headings are counterclockwise from +X. The garden is toward -Y.
     private static final double CLOCKWISE_QUARTER_TURN = -Math.PI / 2.0;
+
     private static final Pose2d START_POSE = new Pose2d(60, -14, CLOCKWISE_QUARTER_TURN);
+    private static final double CLOCKWISE_HALF_TURN = Math.PI;
+
     private static final Vector2d FIRST_FLOWER_PICKUP = new Vector2d(22, -63);
     private static final Vector2d FIRST_FLOWER_EXIT = new Vector2d(22, -50);
     // The robot faces -X here, so its forward is -X and its left is -Y.
@@ -46,6 +49,8 @@ public class AutoRedGarden extends AllianceAutoOpMode {
     private static final double SECOND_SHOT_RPM = 1750.0;
     // Was 1800.
     private static final double FLOWER_SHOT_RPM = 1750.0;
+   private static final int WATCHED_TAG_MIN = 34;
+    private static final int WATCHED_TAG_MAX = 37;
     private static final double SPIN_UP_SECONDS = 3.0;
     private static final double FLOWER_INTAKE_SECONDS = 1.5;
     // Shoots the second flower's balls while intaking them. Was 6.
@@ -82,14 +87,21 @@ public class AutoRedGarden extends AllianceAutoOpMode {
                 })
                 .strafeToConstantHeading(new Vector2d(FIRST_FLOWER_PICKUP.x, -45))
                 .stopAndAdd(() -> {
+                    setTurretPositionDegrees(-150);
                     setGateOpen(false);
                     intakeMotor.setPower(1.0);
+                })
+                .stopAndAdd(() -> {
                 })
                 .strafeToConstantHeading(FIRST_FLOWER_PICKUP)
                 .waitSeconds(FLOWER_INTAKE_SECONDS);
 
+        // The hive counts as flipped once its tags have been seen for 1.5 s. Anything else after 12 s
+        // (tags never confirmed, or no camera frames) goes straight to park.
+
         TrajectoryActionBuilder toSecondShot = pickup
                 .stopAndAdd(() -> intakeMotor.setPower(0.0))
+                .stopAndAdd(() -> { setTurretPositionDegrees(0.0);})
                 .strafeToConstantHeading(FIRST_FLOWER_EXIT)
                 .stopAndAdd(() -> flowerRampServo.setPosition(FLOWER_RAMP_UP))
                 .turn(CLOCKWISE_QUARTER_TURN)

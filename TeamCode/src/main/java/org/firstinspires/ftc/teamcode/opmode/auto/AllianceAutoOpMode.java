@@ -182,6 +182,54 @@ abstract class AllianceAutoOpMode extends InitOpMode {
         return HiveStatus.TAG_MISSING;
     }
 
+    protected double observeHiveHeight(double durationSeconds, IntPredicate matchesTag) {
+        ElapsedTime timer = new ElapsedTime();
+        double lastTimestamp = Double.NaN;
+        double lastFrameSeconds = Double.NEGATIVE_INFINITY;
+        double lastSeenSeconds = Double.NEGATIVE_INFINITY;
+        double visibleSince = Double.NaN;
+        while (opModeIsActive() && timer.seconds() < durationSeconds) {
+            LLResult frame = getFreshLimelightResult();
+            double now = timer.seconds();
+            double timestamp = frame == null ? 0.0 : frame.getTimestamp();
+            if (Double.isFinite(timestamp) && timestamp > 0.0 && timestamp != lastTimestamp) {
+                if (hasMatchingTag(frame, matchesTag)) {
+                    // Start counting again if the tag was out of view for more than a brief dropout.
+                    if (Double.isNaN(visibleSince) || now - lastSeenSeconds > TAG_DROPOUT_SECONDS) {
+                        visibleSince = now;
+                    }
+                    lastSeenSeconds = now;
+                }
+                lastTimestamp = timestamp;
+                lastFrameSeconds = now;
+            }
+            boolean inView = now - lastSeenSeconds <= TAG_DROPOUT_SECONDS;
+            double seenFor = inView ? lastSeenSeconds - visibleSince : 0.0;
+            // Stop waiting as soon as the tag has stayed in view long enough.
+            if (inView && seenFor >= TAG_CONFIRM_SECONDS) {
+               double z =  frame.getBotpose_MT2().getPosition().z;
+               return z;
+            }
+
+            telemetry.addData("Hive check", "%.1f of %.0f s", now, durationSeconds);
+            if (now - lastFrameSeconds > MAX_FRAME_GAP_SECONDS) {
+                telemetry.addData("Watched tags", "no Limelight frames");
+            } else if (inView) {
+                telemetry.addData("Watched tags", "SEEN for %.1f of %.1f s", seenFor, TAG_CONFIRM_SECONDS);
+            } else {
+                telemetry.addData("Watched tags", "not in view");
+            }
+            telemetry.update();
+            shooter.update();
+            sleep(10);
+        }
+
+        if (!opModeIsActive() || timer.seconds() - lastFrameSeconds > MAX_FRAME_GAP_SECONDS) {
+            return -1;
+        }
+        return -1;
+    }
+
     private static boolean hasMatchingTag(LLResult frame, IntPredicate matchesTag) {
         if (frame.isValid()) {
             for (FiducialResult tag : frame.getFiducialResults()) {
