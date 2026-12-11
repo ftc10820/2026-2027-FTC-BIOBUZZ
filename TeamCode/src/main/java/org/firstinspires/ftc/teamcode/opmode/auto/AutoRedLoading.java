@@ -33,9 +33,9 @@ public class AutoRedLoading extends AllianceAutoOpMode {
     // The pickup wiggles 1 in back and forth to pull balls in.
     private static final Vector2d FLOWER_WIGGLE = new Vector2d(-56, -27);
     private static final Vector2d PARK_EXIT = new Vector2d(-50, -27);
-    // From PARK_EXIT: 37 in left (-Y) and 17 in back (+X), about 25 deg off straight left.
-    // Was (-45, -58): 31 in left and 5 in back, about 9 deg off straight left.
-    private static final Vector2d PARK_POSITION = new Vector2d(-33, -64);
+    // From PARK_EXIT: 34 in left (-Y) and 17 in back (+X). Was (-33, -64), 37 in left, which went too far.
+    // (Before that (-45, -58): 31 in left and 5 in back.)
+    private static final Vector2d PARK_POSITION = new Vector2d(-33, -61);
 
     private static final double CLOCKWISE_HALF_TURN = -Math.PI;
     // Turret angles, clockwise from forward.

@@ -36,20 +36,20 @@ public class AutoBlueGarden extends AllianceAutoOpMode {
     private static final Vector2d SECOND_FLOWER_PICKUP = new Vector2d(62, 29);
     // The robot stops here, at the same x as the strafe, so it can strafe straight right. Red (-45, -45).
     private static final Vector2d SECOND_SHOT_APPROACH = new Vector2d(45, 45);
-    // The strafe right ends here, in line with and in front of the second flower. Red (-45, -25).
-    private static final Vector2d SECOND_FLOWER_STAGING = new Vector2d(45, 25);
-    // The robot then drives 10 in forward (+X) and takes the second shot here. Red (-55, -25).
-    private static final Vector2d SECOND_SHOT_POSITION = new Vector2d(55, 25);
-    // After that shot the robot backs up (-X) to here and lowers the ramp. Red (-39, -25).
-    private static final Vector2d SECOND_FLOWER_RAMP_DOWN = new Vector2d(39, 25);
-    // From the second flower pickup: 35 in left (+Y) and 22 in back (-X). Red (-40, -64).
-    private static final Vector2d PARK_POSITION = new Vector2d(40, 64);
+    // The strafe right ends here, in front of the second flower: 11 in right (-Y). Red (-45, -34).
+    private static final Vector2d SECOND_FLOWER_STAGING = new Vector2d(45, 34);
+    // The robot then drives 10 in forward (+X) and takes the second shot here. Red (-55, -34).
+    private static final Vector2d SECOND_SHOT_POSITION = new Vector2d(55, 34);
+    // After that shot the robot backs straight up (-X) to here and lowers the ramp. Red (-39, -34).
+    private static final Vector2d SECOND_FLOWER_RAMP_DOWN = new Vector2d(39, 34);
+    // From the second flower pickup, strafe 32 in left (+Y) and 15 in back (-X).
+    private static final Vector2d PARK_POSITION = new Vector2d(47, 61);
 
     // Turret angles, clockwise from forward: the same as red, since the robot makes the same moves.
-    private static final double FIRST_TURRET_DEGREES = -80.0;
+    private static final double FIRST_TURRET_DEGREES = -90.0;
     private static final double SECOND_TURRET_DEGREES = -170.0;
     // Flywheel speed for each shot (the same as red).
-    private static final double PRELOAD_RPM = 1800.0;
+    private static final double PRELOAD_RPM = 1750.0;
     private static final double SECOND_SHOT_RPM = 1750.0;
     private static final double FLOWER_SHOT_RPM = 1750.0;
     private static final double SPIN_UP_SECONDS = 3.0;

@@ -19,9 +19,10 @@ import com.qualcomm.robotcore.util.Range;
 @Config
 public class DistanceShooterSpeed {
     // Camera-to-tag distance (m) and the flywheel RPM to shoot at from there. Measured at about
-    // 10-11 V, then raised 100 RPM each because shots were landing short. Keep the distances in increasing order.
+    // 10-11 V, then raised 100 RPM each because shots were landing short, then lowered 50 RPM each because
+    // they overshot (was 1650, 1700, 1750, 1750, 1750, 1800). Keep the distances in increasing order.
     private static final double[] DISTANCES_M = {1.30, 1.35, 1.40, 1.45, 1.50, 1.55};
-    private static final double[] TABLE_RPM = {1650, 1700, 1750, 1750, 1750, 1800};
+    private static final double[] TABLE_RPM = {1600, 1650, 1700, 1700, 1700, 1750};
 
     // Battery voltage the table was measured at.
     public static double CALIBRATION_VOLTAGE = 10.5;
