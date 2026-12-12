@@ -21,8 +21,16 @@ public class DistanceShooterSpeed {
     // Camera-to-tag distance (m) and the flywheel RPM to shoot at from there. Measured at about
     // 10-11 V, then raised 100 RPM each because shots were landing short, then lowered 50 RPM each because
     // they overshot (was 1650, 1700, 1750, 1750, 1750, 1800). Keep the distances in increasing order.
-    private static final double[] DISTANCES_M = {1.30, 1.35, 1.40, 1.45, 1.50, 1.55};
-    private static final double[] TABLE_RPM = {1600, 1650, 1700, 1700, 1700, 1750};
+    // Only 1.30 to 1.55 m were measured. The rows from 1.60 m to 2.50 m are NOT measured: they extend the
+    // measured rows' overall slope (600 RPM per m, from 1600 at 1.30 m to 1750 at 1.55 m). Replace them with
+    // measured values as you test.
+    private static final double[] DISTANCES_M = {1.30, 1.35, 1.40, 1.45, 1.50, 1.55,
+            1.60, 1.70, 1.80, 1.90, 2.00, 2.10, 2.20, 2.30, 2.40, 2.50};
+    private static final double[] TABLE_RPM = {1600, 1650, 1700, 1700, 1700, 1750,
+            1780, 1840, 1900, 1960, 2020, 2080, 2140, 2200, 2260, 2320};
+    // The measured part of the table (see above).
+    private static final double FIRST_MEASURED_M = 1.30;
+    private static final double LAST_MEASURED_M = 1.55;
 
     // Battery voltage the table was measured at.
     public static double CALIBRATION_VOLTAGE = 10.5;
@@ -107,10 +115,9 @@ public class DistanceShooterSpeed {
         return smoothedVoltage;
     }
 
-    /** True when the distance is past the ends of the measured table. */
-    public boolean isOutsideTable() {
-        return hasDistance() && (smoothedDistance < DISTANCES_M[0]
-                || smoothedDistance > DISTANCES_M[DISTANCES_M.length - 1]);
+    /** True when the distance is outside the measured rows, so the RPM is an estimate. */
+    public boolean isOutsideMeasured() {
+        return hasDistance() && (smoothedDistance < FIRST_MEASURED_M || smoothedDistance > LAST_MEASURED_M);
     }
 
     public double getTableRpm() {

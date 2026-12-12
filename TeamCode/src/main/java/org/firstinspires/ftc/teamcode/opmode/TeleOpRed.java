@@ -72,6 +72,7 @@ public class TeleOpRed extends InitOpMode {
         boolean dpadDownWasPressed = false;
         boolean stopperOpen = false;
         boolean yWasPressed = false;
+        boolean gamepad1XWasPressed = false;
         boolean rightBumperWasPressed = false;
         boolean flowerRampAtPositionHalf = true;
         boolean leftBumperWasPressed = false;
@@ -145,7 +146,8 @@ public class TeleOpRed extends InitOpMode {
                 updateOdometryResetButtons();
                 // Any time the turret passes the magnet, that becomes the new zero.
                 updateTurretMagnetRezero();
-                // Aim at our hive's CELL on the robot's half of the field (its up position).
+                // Aim at our hive's CELL on the robot's half of the field (its up position). Odometry does the
+                // aiming; the Limelight fine-tunes it from the CELL's middle tags.
                 updateTurretOdometryAim(drive.localizer.getPose());
                 updateTurretManualAim(gamepad2.left_stick_x);
                 // Backup if the turret was not zeroed: G2 left stick turns it until it reaches the magnet.
@@ -191,9 +193,11 @@ public class TeleOpRed extends InitOpMode {
                 intendedSpeedLine.setValue("%.0f / %.0f %s", shooterRpm, shooter.getRpm(),
                         !shooterRunning ? "(shooter off)" : shooter.isReady() ? "READY" : "spinning up");
 
-                // Toggle the stopper once per gamepad 2 Y press, independently of the shooter.
+                // Toggle the gate (stopper) once per press of gamepad 2 Y or gamepad 1 X, independently of the
+                // shooter. Both buttons switch the same gate, so either driver can open or close it.
                 boolean yPressed = gamepad2.y;
-                if (yPressed && !yWasPressed) {
+                boolean gamepad1XPressed = gamepad1.x;
+                if ((yPressed && !yWasPressed) || (gamepad1XPressed && !gamepad1XWasPressed)) {
                     stopperOpen = !stopperOpen;
                     stopperServo.setPosition(stopperOpen
                             ? STOPPER_OPEN_POSITION : STOPPER_CLOSED_POSITION);
@@ -201,6 +205,7 @@ public class TeleOpRed extends InitOpMode {
                             ? INDICATOR_GREEN_POSITION : INDICATOR_RED_POSITION);
                 }
                 yWasPressed = yPressed;
+                gamepad1XWasPressed = gamepad1XPressed;
 
                 // Toggle once per left-bumper press, even when the button is held down.
                 boolean leftBumperPressed = gamepad1.left_bumper;
@@ -237,7 +242,7 @@ public class TeleOpRed extends InitOpMode {
         } else {
             telemetry.addData("Shooter speed (G2 X)", "AUTO from %.2f m%s%s", distanceSpeed.getDistanceMeters(),
                     distanceSpeed.isTagVisible() ? "" : " (tag lost, holding)",
-                    distanceSpeed.isOutsideTable() ? " OUTSIDE TABLE" : "");
+                    distanceSpeed.isOutsideMeasured() ? " ESTIMATED RPM (not measured)" : "");
             telemetry.addData("Auto RPM: table + battery", "%.0f %+.0f (%.1f V)",
                     distanceSpeed.getTableRpm(), distanceSpeed.getBatteryCorrectionRpm(),
                     distanceSpeed.getVoltage());

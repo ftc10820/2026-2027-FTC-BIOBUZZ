@@ -24,6 +24,7 @@ import org.firstinspires.ftc.teamcode.subsystem.Shooter;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.util.ArrayDeque;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -101,12 +102,9 @@ public abstract class InitOpMode extends LinearOpMode {
     // - The HIVE frame is centered on the field, and the two HIVES are 25.5 in apart center to center: the red
     //   HIVE's CELLS are centered at y = -12.75 (toward the red wall) and the blue HIVE's at y = +12.75.
     // - Each HIVE pivots at x = 0, 43.95 in above the TILES, with one CELL toward the audience (+X) and one
-    //   toward the far wall (-X). The CELLS' outer ends are 42.91 in apart, so each opening is 21.455 in from
-    //   the pivot along the HIVE.
-    // - In the up position the HIVE is tipped 30 degrees and the CELL opening spans 53.5 in to 65.6 in above
-    //   the TILES. That puts the up opening's center 15.8 in from the pivot along X, 59.5 in above the TILES.
+    //   toward the far wall (-X). The CELLS' outer ends are 42.91 in apart, so each CELL's front is 21.455 in
+    //   from the pivot along the HIVE. In the up position the HIVE is tipped 30 degrees.
     private static final double HIVE_CELL_Y = 12.75;
-    private static final double UP_CELL_OPENING_X = 15.8;
     // The turret aims at the CELL on the robot's half of the field (+X: audience CELL, -X: far CELL). The
     // turret must be this far past the center line (x = 0) before the aim switches to the other CELL, so it
     // does not flip back and forth while the robot is near the line.
@@ -116,6 +114,35 @@ public abstract class InitOpMode extends LinearOpMode {
     private static final int RED_AUDIENCE_CELL_FIRST_TAG = 34;
     private static final int BLUE_AUDIENCE_CELL_FIRST_TAG = 38;
     private static final int BLUE_FAR_CELL_FIRST_TAG = 42;
+    // The turret aims at the middle of the aimed CELL's 4 AprilTags (halfway between the middle 2), with the
+    // CELL in the up position. Each CELL's tags sit in a row across the CELL's bottom, 7.19 in back from its
+    // front (manual Figure 9-15; the SDK tag library agrees). With the HIVE tipped 30 degrees that row is
+    // 12.35 in from the pivot along X, so the aim point is x = +/-12.35, y = -/+12.75. Along the row the tags are
+    // 2.75 in and 6.5 in either side of the middle. Along +Y the audience CELLS' tags run first ID to last
+    // (34-37, 38-41) and the far CELLS' tags run last to first (33-30, 45-42), as in manual Figure 9-17.
+    private static final double UP_CELL_TAG_ROW_X = 12.35;
+    private static final double[] TAG_ROW_OFFSETS_IN = {-6.5, -2.75, 2.75, 6.5};
+
+    // TeleOp Limelight aim correction. Odometry aims the turret at the middle of the tags. The Limelight sees
+    // where that middle really is and adds a small correction to the odometry aim, so the turret ends up with
+    // the middle of the tags in the center of the camera's view.
+    // The Limelight turns with the turret, this far in front of the turret's turning point (inches), centered
+    // side to side and pointing the same way as the shooter.
+    private static final double LIMELIGHT_FORWARD_OFFSET_IN = 6.0;
+    // Turret degrees to add per degree of Limelight tx to point the camera at a tag. +1 is what the old
+    // Limelight turret tracking used on this robot. If corrections push the aim the wrong way, use -1.0.
+    private static final double LIMELIGHT_TX_TO_TURRET_DEGREES = 1.0;
+    // The Limelight only fine-tunes the odometry aim: the correction is held to this size either way.
+    private static final double MAX_AIM_CORRECTION_DEGREES = 6.0;
+    // Each Limelight measurement moves the correction part way toward it, so it settles in about this long
+    // and one bad frame cannot jerk the turret.
+    private static final double AIM_CORRECTION_SMOOTHING_S = 0.25;
+    private static final double AIM_CORRECTION_MAX_STEP_S = 0.1;
+    // With no tags in view, the correction is kept this long, then fades to zero over AIM_CORRECTION_FADE_S.
+    private static final double AIM_CORRECTION_HOLD_S = 2.0;
+    private static final double AIM_CORRECTION_FADE_S = 1.0;
+    // How long a history of camera positions to keep, to match each Limelight frame to the moment it was taken.
+    private static final long CAMERA_HISTORY_NS = 500_000_000L;
 
     // TeleOp start pose when no auto ran: red at (61, -17) with the robot's right side facing the hive, which
     // means facing the red wall (-Y). Blue is the red pose turned 180 degrees about the field center, like the
@@ -172,6 +199,15 @@ public abstract class InitOpMode extends LinearOpMode {
     private boolean aimAtAudienceCell;
     private boolean resetDpadRightWasPressed;
     private boolean resetDpadLeftWasPressed;
+    // Limelight aim correction, in turret degrees (see MAX_AIM_CORRECTION_DEGREES).
+    private final ArrayDeque<CameraSample> cameraHistory = new ArrayDeque<>();
+    private boolean hasAimCorrection;
+    private double aimCorrectionDegrees;
+    private long lastAimCorrectionNanos;
+    private String aimCorrectionSource = "";
+    private double lastCorrectionFrameTimestamp = Double.NaN;
+    // How far the tags' middle was from the center of the camera's view in the last frame (turret degrees).
+    private double lastTagMiddleAngle = Double.NaN;
     private String lastOdometryReset = "none yet";
 
     protected Servo flowerRampServo;
@@ -557,6 +593,9 @@ public abstract class InitOpMode extends LinearOpMode {
 
         if (reset != null) {
             drive.localizer.setPose(reset);
+            // The odometry is right again, and older camera positions no longer match it.
+            resetAimCorrection();
+            cameraHistory.clear();
             lastOdometryReset = String.format("%s to (%.0f, %.0f) at %.0f deg", button, reset.position.x,
                     reset.position.y, Math.toDegrees(reset.heading.toDouble()));
         }
@@ -565,33 +604,55 @@ public abstract class InitOpMode extends LinearOpMode {
 
     /**
      * TeleOp: call every loop, after drive.updatePoseEstimate(), with drive.localizer.getPose(). Aims the
-     * turret at this alliance's HIVE CELL on the robot's half of the field (audience half or far half), at
-     * where that CELL's opening is in the up position, whether the CELL is up or down right now. During manual
-     * aiming (G2 B), or before the turret is zeroed, it only shows the aim and does not move the turret.
+     * turret at this alliance's HIVE CELL on the robot's half of the field (audience half or far half), at the
+     * middle of that CELL's AprilTags in the up position, whether the CELL is up or down right now. The
+     * Limelight fine-tunes the aim when it sees that CELL's tags. During manual aiming (G2 B), or before the
+     * turret is zeroed, it only shows the aim and does not move the turret.
      */
     protected void updateTurretOdometryAim(Pose2d pose) {
         double heading = pose.heading.toDouble();
         double turretX = turretFieldX(pose);
         double turretY = pose.position.y + TURRET_FORWARD_OFFSET_IN * Math.sin(heading)
                 + TURRET_LEFT_OFFSET_IN * Math.cos(heading);
+        boolean audienceCell = aimAtAudienceCell;
         if (turretX > CELL_SWITCH_HYSTERESIS_IN) {
-            aimAtAudienceCell = true;
+            audienceCell = true;
         } else if (turretX < -CELL_SWITCH_HYSTERESIS_IN) {
-            aimAtAudienceCell = false;
+            audienceCell = false;
+        }
+        if (audienceCell != aimAtAudienceCell) {
+            aimAtAudienceCell = audienceCell;
+            // The other CELL gets its own correction from its own tags. The recorded odometry aims were at
+            // the old CELL.
+            resetAimCorrection();
+            cameraHistory.clear();
         }
 
-        double cellX = aimAtAudienceCell ? UP_CELL_OPENING_X : -UP_CELL_OPENING_X;
+        // The middle of the aimed CELL's tags, in the up position.
+        double cellX = aimAtAudienceCell ? UP_CELL_TAG_ROW_X : -UP_CELL_TAG_ROW_X;
         double cellY = alliance == Alliance.RED ? -HIVE_CELL_Y : HIVE_CELL_Y;
         double dx = cellX - turretX;
         double dy = cellY - turretY;
         // The hive's direction from the turret, counterclockwise from the robot's forward direction.
         double ccwDegrees = AngleUnit.normalizeDegrees(Math.toDegrees(Math.atan2(dy, dx) - heading));
-        double aimDegrees = AngleUnit.normalizeDegrees(TURRET_DEGREES_PER_CCW_DEGREE * ccwDegrees);
+        double odometryAimDegrees = AngleUnit.normalizeDegrees(TURRET_DEGREES_PER_CCW_DEGREE * ccwDegrees);
+
+        // The Limelight can measure the odometry's error whenever the turret angle is known, also during
+        // manual aiming, so the correction is ready when odometry aiming comes back on.
+        long nowNanos = System.nanoTime();
+        if (turretZeroedAtMagnet) {
+            updateAimCorrection(nowNanos, heading, turretX, turretY, odometryAimDegrees, cellX, cellY);
+        } else {
+            cameraHistory.clear();
+        }
+        double correction = appliedAimCorrection(nowNanos);
+        double aimDegrees = AngleUnit.normalizeDegrees(odometryAimDegrees + correction);
 
         telemetry.addData("Odometry pose", "(%.1f, %.1f) at %.0f deg",
                 pose.position.x, pose.position.y, Math.toDegrees(heading));
-        telemetry.addData("Aiming at", "%s %s CELL (%.1f, %.1f), %.1f in away",
+        telemetry.addData("Aiming at", "%s %s CELL tags' middle (%.1f, %.1f), %.1f in away",
                 alliance, aimAtAudienceCell ? "AUDIENCE" : "FAR", cellX, cellY, Math.hypot(dx, dy));
+        addAimCorrectionTelemetry(nowNanos, correction);
 
         if (!turretAutoTracking || !turretZeroedAtMagnet) {
             return;
@@ -603,6 +664,215 @@ public abstract class InitOpMode extends LinearOpMode {
                         ? " (travel limit, hive is " + String.format("%.1f", aimDegrees) + ")" : "");
         if (!turretVelocityCommanded || targetTicks != commandedTurretTicks) {
             commandTurretPosition(targetTicks);
+        }
+    }
+
+    /**
+     * Records where the turret and camera are now, then, for each new Limelight frame, measures how far off
+     * the odometry aim is. From the aimed CELL's tags in the frame it finds the middle of the tags: halfway
+     * between the middle 2 tags when both are in view; otherwise from whichever of the CELL's tags are in view
+     * and their known spacing. That middle, seen from the turret's turning point at the moment the frame was
+     * taken, is where the turret should have pointed; the difference from the odometry aim at that moment is
+     * the correction. Only the aimed CELL's tags count. They only face the robot's half of the field while
+     * that CELL is up.
+     */
+    private void updateAimCorrection(long nowNanos, double heading, double turretX, double turretY,
+                                     double odometryAimDegrees, double middleX, double middleY) {
+        double turretDegrees = turretMotor.getCurrentPosition() / TURRET_TICKS_PER_DEGREE;
+        double cameraDirection = heading + Math.toRadians(turretDegrees / TURRET_DEGREES_PER_CCW_DEGREE);
+        cameraHistory.addLast(new CameraSample(nowNanos, turretDegrees, odometryAimDegrees,
+                turretX + LIMELIGHT_FORWARD_OFFSET_IN * Math.cos(cameraDirection),
+                turretY + LIMELIGHT_FORWARD_OFFSET_IN * Math.sin(cameraDirection), cameraDirection));
+        while (nowNanos - cameraHistory.peekFirst().nanos > CAMERA_HISTORY_NS) {
+            cameraHistory.pollFirst();
+        }
+
+        LLResult result = getFreshLimelightResult();
+        if (result == null || !result.isValid()) {
+            return;
+        }
+        // A new reading can still hold the same camera frame; use each frame once.
+        double frameTimestamp = result.getTimestamp();
+        if (!Double.isFinite(frameTimestamp) || frameTimestamp <= 0.0
+                || frameTimestamp == lastCorrectionFrameTimestamp) {
+            return;
+        }
+        lastCorrectionFrameTimestamp = frameTimestamp;
+        // When the frame was taken: its age since it arrived plus the camera's own delay.
+        double frameAgeMs = result.getStaleness() + result.getCaptureLatency() + result.getTargetingLatency();
+        if (!Double.isFinite(frameAgeMs) || frameAgeMs < 0.0) {
+            return;
+        }
+        CameraSample camera = cameraSampleAt(nowNanos - Math.round(frameAgeMs * 1_000_000.0));
+        if (camera == null) {
+            return;
+        }
+
+        // The aimed CELL's tags in view: each one's place in the row, and its angle from the center of the
+        // camera's view in turret degrees.
+        int firstTag = aimedCellFirstTag();
+        boolean[] seen = new boolean[4];
+        double[] rowOffsets = new double[4];
+        double[] angles = new double[4];
+        int count = 0;
+        double middleAngleSum = 0.0;
+        int middleCount = 0;
+        for (FiducialResult tag : result.getFiducialResults()) {
+            int index = tag.getFiducialId() - firstTag;
+            double tx = tag.getTargetXDegrees();
+            if (index < 0 || index > 3 || seen[index] || !Double.isFinite(tx)) {
+                continue;
+            }
+            seen[index] = true;
+            double angle = LIMELIGHT_TX_TO_TURRET_DEGREES * tx;
+            rowOffsets[count] = TAG_ROW_OFFSETS_IN[index];
+            angles[count] = angle;
+            count++;
+            if (index == 1 || index == 2) {
+                middleAngleSum += angle;
+                middleCount++;
+            }
+        }
+        if (count == 0) {
+            return;
+        }
+
+        // The middle of the tags, as an angle from the center of the camera's view (turret degrees).
+        double middleAngle;
+        String source;
+        if (middleCount == 2) {
+            middleAngle = middleAngleSum / 2.0;
+            source = "middle 2 tags";
+        } else if (count >= 2) {
+            // Fit a line through the tags' angles against their places in the row, and read it at the middle.
+            middleAngle = lineValueAtZero(rowOffsets, angles, count);
+            source = count + " tags, middle from their spacing";
+        } else {
+            // One tag: add the angle between it and the middle, from the known layout.
+            double rowDirection = aimAtAudienceCell ? 1.0 : -1.0;
+            double tagY = middleY + rowDirection * rowOffsets[0];
+            double tagToMiddleCcw = AngleUnit.normalizeRadians(Math.atan2(middleY - camera.y, middleX - camera.x)
+                    - Math.atan2(tagY - camera.y, middleX - camera.x));
+            middleAngle = angles[0] + TURRET_DEGREES_PER_CCW_DEGREE * Math.toDegrees(tagToMiddleCcw);
+            source = "1 tag, middle from the layout";
+        }
+        lastTagMiddleAngle = middleAngle;
+
+        // The same middle seen from the turret's turning point, which is LIMELIGHT_FORWARD_OFFSET_IN behind the
+        // camera. When the middle is in the center of the camera's view, both angles are zero.
+        double distance = Math.hypot(middleX - camera.x, middleY - camera.y);
+        double middleRadians = Math.toRadians(middleAngle);
+        double fromTurretDegrees = Math.toDegrees(Math.atan2(distance * Math.sin(middleRadians),
+                LIMELIGHT_FORWARD_OFFSET_IN + distance * Math.cos(middleRadians)));
+        // Where the turret should have pointed at that moment, minus where odometry aimed it then.
+        double sample = AngleUnit.normalizeDegrees(
+                camera.turretDegrees + fromTurretDegrees - camera.odometryAimDegrees);
+        addAimCorrectionSample(nowNanos, sample, source);
+    }
+
+    /** The value at x = 0 of the straight line that best fits these points. */
+    private static double lineValueAtZero(double[] x, double[] y, int count) {
+        double meanX = 0.0;
+        double meanY = 0.0;
+        for (int i = 0; i < count; i++) {
+            meanX += x[i];
+            meanY += y[i];
+        }
+        meanX /= count;
+        meanY /= count;
+        double sumXX = 0.0;
+        double sumXY = 0.0;
+        for (int i = 0; i < count; i++) {
+            sumXX += (x[i] - meanX) * (x[i] - meanX);
+            sumXY += (x[i] - meanX) * (y[i] - meanY);
+        }
+        return sumXX > 0.0 ? meanY - sumXY / sumXX * meanX : meanY;
+    }
+
+    /** The first of the 4 tag IDs on the CELL the turret aims at. */
+    private int aimedCellFirstTag() {
+        return alliance == Alliance.RED
+                ? (aimAtAudienceCell ? RED_AUDIENCE_CELL_FIRST_TAG : RED_FAR_CELL_FIRST_TAG)
+                : (aimAtAudienceCell ? BLUE_AUDIENCE_CELL_FIRST_TAG : BLUE_FAR_CELL_FIRST_TAG);
+    }
+
+    /** The recorded turret and camera state at this time, between two samples. Null if not recorded. */
+    private CameraSample cameraSampleAt(long nanos) {
+        CameraSample before = null;
+        for (CameraSample sample : cameraHistory) {
+            if (sample.nanos <= nanos) {
+                before = sample;
+                continue;
+            }
+            if (before == null) {
+                // Older than the recorded history.
+                return null;
+            }
+            double fraction = (double) (nanos - before.nanos) / (sample.nanos - before.nanos);
+            return new CameraSample(nanos,
+                    before.turretDegrees + fraction * (sample.turretDegrees - before.turretDegrees),
+                    before.odometryAimDegrees + fraction
+                            * AngleUnit.normalizeDegrees(sample.odometryAimDegrees - before.odometryAimDegrees),
+                    before.x + fraction * (sample.x - before.x),
+                    before.y + fraction * (sample.y - before.y),
+                    before.direction + fraction * AngleUnit.normalizeRadians(sample.direction - before.direction));
+        }
+        return before;
+    }
+
+    private void addAimCorrectionSample(long nowNanos, double sampleDegrees, String source) {
+        double stepSeconds;
+        if (hasAimCorrection) {
+            double sinceSeconds = (nowNanos - lastAimCorrectionNanos) / 1e9;
+            if (sinceSeconds > AIM_CORRECTION_HOLD_S) {
+                // Tags came back after the hold: carry on from what is applied now, partly or fully faded.
+                aimCorrectionDegrees = appliedAimCorrection(nowNanos);
+            }
+            stepSeconds = Math.min(sinceSeconds, AIM_CORRECTION_MAX_STEP_S);
+        } else {
+            aimCorrectionDegrees = 0.0;
+            stepSeconds = AIM_CORRECTION_MAX_STEP_S;
+        }
+        double blend = stepSeconds / (AIM_CORRECTION_SMOOTHING_S + stepSeconds);
+        aimCorrectionDegrees += blend * (sampleDegrees - aimCorrectionDegrees);
+        hasAimCorrection = true;
+        lastAimCorrectionNanos = nowNanos;
+        aimCorrectionSource = source;
+    }
+
+    /** The correction to add to the odometry aim now: held to the limit, and fading once tags are gone. */
+    private double appliedAimCorrection(long nowNanos) {
+        if (!hasAimCorrection) {
+            return 0.0;
+        }
+        double sinceSeconds = (nowNanos - lastAimCorrectionNanos) / 1e9;
+        double fade = Range.clip(1.0 - (sinceSeconds - AIM_CORRECTION_HOLD_S) / AIM_CORRECTION_FADE_S, 0.0, 1.0);
+        return Range.clip(aimCorrectionDegrees, -MAX_AIM_CORRECTION_DEGREES, MAX_AIM_CORRECTION_DEGREES) * fade;
+    }
+
+    private void resetAimCorrection() {
+        hasAimCorrection = false;
+        aimCorrectionDegrees = 0.0;
+    }
+
+    private void addAimCorrectionTelemetry(long nowNanos, double applied) {
+        if (!hasAimCorrection) {
+            telemetry.addData("Limelight aim correction", "0.0 deg (no tags of the aimed CELL seen yet)");
+            return;
+        }
+        double sinceSeconds = (nowNanos - lastAimCorrectionNanos) / 1e9;
+        String state = sinceSeconds <= 0.2 ? aimCorrectionSource
+                : sinceSeconds <= AIM_CORRECTION_HOLD_S ? String.format("holding, no tags for %.1f s", sinceSeconds)
+                : applied != 0.0 ? "fading, no tags" : "faded out, no tags";
+        if (sinceSeconds <= 0.2) {
+            telemetry.addData("Limelight aim correction", "%+.1f deg (%s; tags' middle %+.1f deg from view center)",
+                    applied, state, lastTagMiddleAngle);
+        } else {
+            telemetry.addData("Limelight aim correction", "%+.1f deg (%s)", applied, state);
+        }
+        if (Math.abs(aimCorrectionDegrees) > MAX_AIM_CORRECTION_DEGREES && sinceSeconds <= AIM_CORRECTION_HOLD_S) {
+            telemetry.addData("WARNING", "Odometry aim is about %.1f deg off, past the %.0f deg limit:"
+                    + " use a D-pad reset", aimCorrectionDegrees, MAX_AIM_CORRECTION_DEGREES);
         }
     }
 
@@ -682,6 +952,10 @@ public abstract class InitOpMode extends LinearOpMode {
             turretVelocityCommanded = false;
             turretRezeroCount++;
             lastTurretRezeroDegrees = oldTicks / TURRET_TICKS_PER_DEGREE;
+            // The Limelight correction had made up for the old zero being off by this much, so take that
+            // back out. Camera positions recorded before the new zero no longer match it.
+            aimCorrectionDegrees -= lastTurretRezeroDegrees;
+            cameraHistory.clear();
         }
         if (turretRezeroCount == 0) {
             telemetry.addData("Turret magnet re-zeros", "0");
@@ -741,9 +1015,7 @@ public abstract class InitOpMode extends LinearOpMode {
 
     /** True for the 4 tags on the CELL the turret aims at (see updateTurretOdometryAim()). */
     private boolean isAimedCellTag(int id) {
-        int firstTag = alliance == Alliance.RED
-                ? (aimAtAudienceCell ? RED_AUDIENCE_CELL_FIRST_TAG : RED_FAR_CELL_FIRST_TAG)
-                : (aimAtAudienceCell ? BLUE_AUDIENCE_CELL_FIRST_TAG : BLUE_FAR_CELL_FIRST_TAG);
+        int firstTag = aimedCellFirstTag();
         return id >= firstTag && id <= firstTag + 3;
     }
 
@@ -859,6 +1131,29 @@ public abstract class InitOpMode extends LinearOpMode {
                 return "BlueHive";
             default:
                 return "Unknown";
+        }
+    }
+
+    /**
+     * The turret angle and odometry aim (turret degrees), and where the Limelight was on the field and which way
+     * it pointed (radians, counterclockwise from +X), at one moment.
+     */
+    private static final class CameraSample {
+        final long nanos;
+        final double turretDegrees;
+        final double odometryAimDegrees;
+        final double x;
+        final double y;
+        final double direction;
+
+        CameraSample(long nanos, double turretDegrees, double odometryAimDegrees, double x, double y,
+                     double direction) {
+            this.nanos = nanos;
+            this.turretDegrees = turretDegrees;
+            this.odometryAimDegrees = odometryAimDegrees;
+            this.x = x;
+            this.y = y;
+            this.direction = direction;
         }
     }
 
