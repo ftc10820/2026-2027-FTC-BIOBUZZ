@@ -29,15 +29,12 @@
 
 package org.firstinspires.ftc.teamcode.opmode;
 
-import com.acmerobotics.roadrunner.PoseVelocity2d;
-import com.acmerobotics.roadrunner.Vector2d;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 
 import org.firstinspires.ftc.robotcore.external.Telemetry;
 import org.firstinspires.ftc.teamcode.subsystem.DistanceShooterSpeed;
 
-// Drive loop copied from the FTC SDK sample BasicOmniOpMode_Linear.
-// Uses our shared hardware initialization and adds intake, shooter, transfer, and flower ramp controls.
+// Uses shared drivetrain controls and adds intake, shooter, transfer, and flower ramp controls.
 @TeleOp(name="TeleOp Blue", group="FTC10820")
 public class TeleOpBlue extends InitOpMode {
     private final DistanceShooterSpeed distanceSpeed = new DistanceShooterSpeed();
@@ -60,7 +57,7 @@ public class TeleOpBlue extends InitOpMode {
     private void runDriverControls() {
         boolean shooterRunning = false;
         double shooterRpm = SHOOTER_START_RPM;
-        // Auto speed picks the RPM from the hive tag distance and battery; G2 X switches to manual.
+        // Auto speed picks the RPM from the hive tag distance. G2 X switches to manual.
         boolean autoSpeed = true;
         boolean xWasPressed = false;
         // G2 B switches the turret between odometry aiming (the default) and manual aiming.
@@ -96,19 +93,10 @@ public class TeleOpBlue extends InitOpMode {
                 //telemetry.addData("Testing OpMode loop", "Counter " + opModeCtr);
                 //telemetry.update();
 
-                // POV Mode uses left joystick to go forward & strafe, and right joystick to rotate.
-                double axial = -gamepad1.left_stick_y;  // Note: pushing stick forward gives negative value
-                // Road Runner uses positive left strafe and counterclockwise rotation.
-                double lateral = -gamepad1.left_stick_x;
-                double yaw = -gamepad1.right_stick_x;
-                axial = Math.pow(axial,3);
-                lateral = Math.pow(lateral,3);
-                yaw = Math.pow(yaw,3);
-
-                drive.setDrivePowers(new PoseVelocity2d(new Vector2d(
-                        Double.isFinite(axial) ? axial : 0.0,
-                        Double.isFinite(lateral) ? lateral : 0.0),
-                        Double.isFinite(yaw) ? yaw : 0.0));
+                telemetry.clearAll();
+                // Top of the screen: the speed the shooter is set to shoot at. Filled in below.
+                Telemetry.Item intendedSpeedLine = telemetry.addData("SHOOTER RPM intended / actual", "");
+                updateTeleOpDrive();
 
                 // Hold left trigger to reverse or right trigger to run forward; reverse has priority.
                 if (gamepad1.left_trigger > 0.0)
@@ -126,10 +114,6 @@ public class TeleOpBlue extends InitOpMode {
 
                 rightBumperWasPressed = rightBumperPressed;
 
-                telemetry.clearAll();
-                // Top of the screen: the speed the shooter is set to shoot at. Filled in below.
-                Telemetry.Item intendedSpeedLine = telemetry.addData("SHOOTER RPM intended / actual", "");
-
                 // Controller 2 B switches the turret between automatic and manual aiming.
                 boolean bPressed = gamepad2.b;
                 if (bPressed && !bWasPressed) {
@@ -139,10 +123,6 @@ public class TeleOpBlue extends InitOpMode {
                 telemetry.addData("Turret aim (G2 B)", isTurretAutoTracking()
                         ? "AUTO: AprilTags + odometry" : "MANUAL: G2 left stick");
 
-                // Where the robot is on the field, for aiming the turret.
-                drive.updatePoseEstimate();
-                // G1 D-pad right/left: the robot is on a reset spot, so set the odometry to it.
-                updateOdometryResetButtons();
                 // Any time the turret passes the magnet, that becomes the new zero.
                 updateTurretMagnetRezero();
                 // Aim at the center of the selected CELL's AprilTag cluster.
@@ -179,7 +159,7 @@ public class TeleOpBlue extends InitOpMode {
                 dpadUpWasPressed = dpadUpPressed;
                 dpadDownWasPressed = dpadDownPressed;
 
-                distanceSpeed.update(getHiveDistanceMeters(), shooter.getBatteryVoltage());
+                distanceSpeed.update(getHiveDistanceMeters());
                 shooterRpm = autoSpeed
                         ? Math.max(SHOOTER_MIN_RPM, distanceSpeed.getRpm(SHOOTER_START_RPM))
                         : manualRpm;
@@ -221,10 +201,7 @@ public class TeleOpBlue extends InitOpMode {
             }
         }
 
-        drive.leftFront.setPower(0.0);
-        drive.rightFront.setPower(0.0);
-        drive.leftBack.setPower(0.0);
-        drive.rightBack.setPower(0.0);
+        stopTeleOpDrive();
         intakeMotor.setPower(0.0);
         stopperServo.setPosition(STOPPER_CLOSED_POSITION);
         transferMotor.setPower(0.0);
@@ -241,9 +218,6 @@ public class TeleOpBlue extends InitOpMode {
             telemetry.addData("Shooter speed (G2 X)", "AUTO from %.2f m%s%s", distanceSpeed.getDistanceMeters(),
                     distanceSpeed.isTagVisible() ? "" : " (tag lost, holding)",
                     distanceSpeed.isOutsideMeasured() ? " ESTIMATED RPM (not measured)" : "");
-            telemetry.addData("Auto RPM: table + battery", "%.0f %+.0f (%.1f V)",
-                    distanceSpeed.getTableRpm(), distanceSpeed.getBatteryCorrectionRpm(),
-                    distanceSpeed.getVoltage());
         }
         telemetry.addData("Shooter commanded (flywheel RPM)", "%.0f",
                 shooterRunning ? shooterRpm : 0.0);

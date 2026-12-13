@@ -2,12 +2,9 @@ package org.firstinspires.ftc.teamcode.subsystem;
 
 import com.acmerobotics.dashboard.config.Config;
 import com.qualcomm.robotcore.util.ElapsedTime;
-import com.qualcomm.robotcore.util.Range;
 
 /**
- * Picks the flywheel RPM from the Limelight camera-to-hive-tag distance and the battery voltage.
- *
- * RPM = table RPM at the (smoothed) distance + RPM_PER_VOLT * (battery - CALIBRATION_VOLTAGE)
+ * Picks the flywheel RPM from the smoothed Limelight camera-to-hive-tag distance.
  *
  * The table is filled in between measured points. Past either end it keeps following the
  * table's overall slope for at most MAX_EXTRAPOLATION_M, then holds. When the tag drops out
@@ -32,22 +29,11 @@ public class DistanceShooterSpeed {
     private static final double FIRST_MEASURED_M = 1.30;
     private static final double LAST_MEASURED_M = 1.55;
 
-    // Battery voltage the table was measured at.
-    public static double CALIBRATION_VOLTAGE = 10.5;
-    // RPM added for each volt above CALIBRATION_VOLTAGE (removed for each volt below).
-    // Negative because a fuller battery recovers the flywheel faster between balls, so the
-    // same RPM shoots farther. ESTIMATE: tune it with a charged battery (see the TeleOp notes).
-    public static double RPM_PER_VOLT = -20.0;
-    // Voltage readings are clipped to this range before the correction.
-    public static double MIN_VOLTAGE = 9.0;
-    public static double MAX_VOLTAGE = 14.0;
-
     // How far past the ends of the table to keep following its slope.
     public static double MAX_EXTRAPOLATION_M = 0.15;
 
-    // Smoothing time constants, so camera noise and voltage sag do not make the flywheel hunt.
+    // Smooth camera noise before looking up the target RPM.
     public static double DISTANCE_SMOOTHING_S = 0.15;
-    public static double VOLTAGE_SMOOTHING_S = 1.0;
     // A tag that comes back after this long out of view starts the smoothing fresh.
     public static double TAG_REACQUIRE_S = 0.5;
     // The RPM only changes when the new value is at least this far from the current one.
@@ -56,15 +42,13 @@ public class DistanceShooterSpeed {
     private final ElapsedTime loopTimer = new ElapsedTime();
     private final ElapsedTime sinceTagSeen = new ElapsedTime();
     private double smoothedDistance = Double.NaN;
-    private double smoothedVoltage = Double.NaN;
     private double outputRpm = Double.NaN;
     private boolean tagVisible;
 
     /**
      * @param distanceMeters camera-to-tag distance this loop, or NaN when no hive tag is in view
-     * @param batteryVoltage the latest battery voltage reading
      */
-    public void update(double distanceMeters, double batteryVoltage) {
+    public void update(double distanceMeters) {
         double dt = loopTimer.seconds();
         loopTimer.reset();
 
@@ -78,14 +62,8 @@ public class DistanceShooterSpeed {
             sinceTagSeen.reset();
         }
 
-        if (Double.isFinite(batteryVoltage) && batteryVoltage > 0.0) {
-            double volts = Range.clip(batteryVoltage, MIN_VOLTAGE, MAX_VOLTAGE);
-            smoothedVoltage = Double.isNaN(smoothedVoltage)
-                    ? volts : smooth(smoothedVoltage, volts, dt, VOLTAGE_SMOOTHING_S);
-        }
-
         if (hasDistance()) {
-            double rpm = getTableRpm() + getBatteryCorrectionRpm();
+            double rpm = tableRpm(smoothedDistance);
             if (Double.isNaN(outputRpm) || Math.abs(rpm - outputRpm) >= RPM_HYSTERESIS) {
                 outputRpm = rpm;
             }
@@ -111,21 +89,9 @@ public class DistanceShooterSpeed {
         return smoothedDistance;
     }
 
-    public double getVoltage() {
-        return smoothedVoltage;
-    }
-
     /** True when the distance is outside the measured rows, so the RPM is an estimate. */
     public boolean isOutsideMeasured() {
         return hasDistance() && (smoothedDistance < FIRST_MEASURED_M || smoothedDistance > LAST_MEASURED_M);
-    }
-
-    public double getTableRpm() {
-        return tableRpm(smoothedDistance);
-    }
-
-    public double getBatteryCorrectionRpm() {
-        return Double.isNaN(smoothedVoltage) ? 0.0 : RPM_PER_VOLT * (smoothedVoltage - CALIBRATION_VOLTAGE);
     }
 
     static double tableRpm(double distance) {

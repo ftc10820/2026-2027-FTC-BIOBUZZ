@@ -1,6 +1,9 @@
 package org.firstinspires.ftc.teamcode.opmode;
 
 import com.acmerobotics.roadrunner.Pose2d;
+import com.acmerobotics.roadrunner.PoseVelocity2d;
+import com.acmerobotics.roadrunner.Vector2d;
+import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.hardware.limelightvision.LLResult;
 import com.qualcomm.hardware.limelightvision.LLResultTypes.FiducialResult;
 import com.qualcomm.hardware.limelightvision.LLStatus;
@@ -8,6 +11,7 @@ import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.Gamepad;
 // import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.hardware.TouchSensor;
@@ -19,6 +23,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
 import org.firstinspires.ftc.robotcore.external.navigation.Position;
 import org.firstinspires.ftc.teamcode.MecanumDrive;
+import org.firstinspires.ftc.teamcode.PinpointLocalizer;
 import org.firstinspires.ftc.teamcode.subsystem.Shooter;
 // import org.firstinspires.ftc.teamcode.PIDConstants;
 
@@ -190,6 +195,8 @@ public abstract class InitOpMode extends LinearOpMode {
     // robot app restarts (power cycle).
     private static volatile AutoEndPose autoEndPose;
     // TeleOp odometry and aiming.
+    private static final double DRIVE_STICK_DEADBAND = 0.05;
+    private final TeleOpPoseHold teleOpPoseHold = new TeleOpPoseHold();
     private boolean teleOpOdometry;
     private Alliance alliance = Alliance.RED;
     private boolean aimAtAudienceCell;
@@ -559,6 +566,7 @@ public abstract class InitOpMode extends LinearOpMode {
 
     /** TeleOp: call right after START. Sets the odometry to the start pose shown during INIT. */
     protected void startTeleOpOdometry() {
+        teleOpPoseHold.reset();
         Pose2d start = teleOpStartPose();
         // Read the Pinpoint first, so the start pose applies from its current reading.
         drive.updatePoseEstimate();
@@ -566,6 +574,68 @@ public abstract class InitOpMode extends LinearOpMode {
         // An auto's end pose is for one TeleOp only. A later TeleOp without a new auto uses the default.
         autoEndPose = null;
         aimAtAudienceCell = turretFieldX(start) >= 0.0;
+    }
+
+    protected void updateTeleOpDrive() {
+        long nowNanos = System.nanoTime();
+        // Road Runner uses forward, left strafe, and counterclockwise rotation as positive.
+        double axial = finiteStickValue(-gamepad1.left_stick_y);
+        double lateral = finiteStickValue(-gamepad1.left_stick_x);
+        double turn = finiteStickValue(-gamepad1.right_stick_x);
+        boolean gamepadAssigned = gamepad1.getGamepadId() != Gamepad.ID_UNASSOCIATED;
+        boolean manualDrive = gamepadAssigned && (Math.hypot(axial, lateral) > DRIVE_STICK_DEADBAND
+                || Math.abs(turn) > DRIVE_STICK_DEADBAND);
+        if (manualDrive) {
+            teleOpPoseHold.reset();
+            drive.setDrivePowers(new PoseVelocity2d(
+                    new Vector2d(Math.pow(axial, 3), Math.pow(lateral, 3)), Math.pow(turn, 3)));
+        } else if (!gamepadAssigned) {
+            stopTeleOpDrive();
+        } else if (!teleOpPoseHold.isSettling() && !teleOpPoseHold.isHolding()) {
+            // Start braking as soon as the sticks go neutral, before reading Pinpoint.
+            drive.setDrivePowers(TeleOpPoseHold.STOPPED);
+        }
+
+        try {
+            PoseVelocity2d velocity = drive.updatePoseEstimate();
+            updateOdometryResetButtons();
+            if (isStopRequested()) {
+                stopTeleOpDrive();
+            } else if (manualDrive) {
+                telemetry.addData("Pose hold", "Manual driving");
+            } else if (!gamepadAssigned) {
+                telemetry.addData("Pose hold", "Waiting for gamepad 1");
+            } else if (drive.localizer instanceof PinpointLocalizer
+                    && ((PinpointLocalizer) drive.localizer).driver.getDeviceStatus()
+                    == GoBildaPinpointDriver.DeviceStatus.READY) {
+                PoseVelocity2d powers = teleOpPoseHold.update(nowNanos, drive.localizer.getPose(), velocity);
+                drive.setDrivePowers(powers);
+                if (teleOpPoseHold.isHolding()) {
+                    telemetry.addData("Pose hold", "Holding");
+                } else if (teleOpPoseHold.isSettling()) {
+                    telemetry.addData("Pose hold", "Settling");
+                } else {
+                    telemetry.addData("Pose hold", "Waiting for valid odometry");
+                }
+            } else {
+                stopTeleOpDrive();
+                telemetry.addData("Pose hold", "Waiting for Pinpoint");
+            }
+        } catch (RuntimeException e) {
+            if (!manualDrive) {
+                stopTeleOpDrive();
+            }
+            throw e;
+        }
+    }
+
+    protected void stopTeleOpDrive() {
+        teleOpPoseHold.reset();
+        drive.setDrivePowers(TeleOpPoseHold.STOPPED);
+    }
+
+    private static double finiteStickValue(double value) {
+        return Double.isFinite(value) ? value : 0.0;
     }
 
     /**
@@ -589,6 +659,7 @@ public abstract class InitOpMode extends LinearOpMode {
 
         if (reset != null) {
             drive.localizer.setPose(reset);
+            teleOpPoseHold.reset();
             // The odometry is right again, and older camera positions no longer match it.
             resetAimCorrection();
             cameraHistory.clear();
