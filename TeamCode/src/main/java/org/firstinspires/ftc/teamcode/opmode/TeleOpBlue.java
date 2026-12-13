@@ -47,8 +47,7 @@ public class TeleOpBlue extends InitOpMode {
         initialize();
         try {
             initializeTurret();
-            // The Limelight only measures the hive tag distance for the auto shooter speed. Odometry aims
-            // the turret.
+            // The Limelight tracks the AprilTag cluster and measures distance for auto shooter speed.
             startLimelight(PIPE_BLUE_HIVE);
             // Odometry starts from where the auto ended, or from the default start pose if no auto ran.
             initializeTeleOpOdometry(Alliance.BLUE);
@@ -131,14 +130,14 @@ public class TeleOpBlue extends InitOpMode {
                 // Top of the screen: the speed the shooter is set to shoot at. Filled in below.
                 Telemetry.Item intendedSpeedLine = telemetry.addData("SHOOTER RPM intended / actual", "");
 
-                // Controller 2 B switches the turret between odometry aiming and manual aiming.
+                // Controller 2 B switches the turret between automatic and manual aiming.
                 boolean bPressed = gamepad2.b;
                 if (bPressed && !bWasPressed) {
                     setTurretAutoTracking(!isTurretAutoTracking());
                 }
                 bWasPressed = bPressed;
                 telemetry.addData("Turret aim (G2 B)", isTurretAutoTracking()
-                        ? "AUTO: odometry aiming" : "MANUAL: G2 left stick");
+                        ? "AUTO: AprilTags + odometry" : "MANUAL: G2 left stick");
 
                 // Where the robot is on the field, for aiming the turret.
                 drive.updatePoseEstimate();
@@ -146,8 +145,7 @@ public class TeleOpBlue extends InitOpMode {
                 updateOdometryResetButtons();
                 // Any time the turret passes the magnet, that becomes the new zero.
                 updateTurretMagnetRezero();
-                // Aim at our hive's CELL on the robot's half of the field (its up position). Odometry does the
-                // aiming; the Limelight fine-tunes it from the CELL's middle tags.
+                // Aim at the center of the selected CELL's AprilTag cluster.
                 updateTurretOdometryAim(drive.localizer.getPose());
                 updateTurretManualAim(gamepad2.left_stick_x);
                 // Backup if the turret was not zeroed: G2 left stick turns it until it reaches the magnet.
