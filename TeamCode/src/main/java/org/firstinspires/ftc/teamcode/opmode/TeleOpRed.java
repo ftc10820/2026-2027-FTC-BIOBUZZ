@@ -94,7 +94,7 @@ public class TeleOpRed extends InitOpMode {
                 //telemetry.update();
 
                 telemetry.clearAll();
-                // Top of the screen: the speed the shooter is set to shoot at. Filled in below.
+                // Top of the screen: the shooter's set speed and its actual speed, on one line. Filled in below.
                 Telemetry.Item intendedSpeedLine = telemetry.addData("SHOOTER RPM intended / actual", "");
                 updateTeleOpDrive();
 
@@ -120,8 +120,6 @@ public class TeleOpRed extends InitOpMode {
                     setTurretAutoTracking(!isTurretAutoTracking());
                 }
                 bWasPressed = bPressed;
-                telemetry.addData("Turret aim (G2 B)", isTurretAutoTracking()
-                        ? "AUTO: AprilTags + odometry" : "MANUAL: G2 left stick");
 
                 // Any time the turret passes the magnet, that becomes the new zero.
                 updateTurretMagnetRezero();
@@ -168,8 +166,12 @@ public class TeleOpRed extends InitOpMode {
                 // The custom PIDF must run every loop to hold and recover flywheel speed.
                 shooter.setTargetRpm(shooterRunning ? shooterRpm : 0.0);
                 shooter.update();
-                intendedSpeedLine.setValue("%.0f / %.0f %s", shooterRpm, shooter.getRpm(),
-                        !shooterRunning ? "(shooter off)" : shooter.isReady() ? "READY" : "spinning up");
+                if (shooter.isConnected()) {
+                    intendedSpeedLine.setValue("%.0f / %.0f %s", shooterRpm, shooter.getRpm(),
+                            !shooterRunning ? "(shooter off)" : shooter.isReady() ? "READY" : "spinning up");
+                } else {
+                    intendedSpeedLine.setValue("%.0f / Unavailable (no shooter motor)", shooterRpm);
+                }
 
                 // Toggle the gate (stopper) once per press of gamepad 2 Y or gamepad 1 X, independently of the
                 // shooter. Both buttons switch the same gate, so either driver can open or close it.
@@ -193,7 +195,6 @@ public class TeleOpRed extends InitOpMode {
                 }
                 leftBumperWasPressed = leftBumperPressed;
 
-                addShooterTelemetry(shooterRunning, shooterRpm, autoSpeed);
                 telemetry.update();
             } catch (Exception e) {
                 stopTurretMotor();
@@ -206,31 +207,5 @@ public class TeleOpRed extends InitOpMode {
         stopperServo.setPosition(STOPPER_CLOSED_POSITION);
         transferMotor.setPower(0.0);
         shooter.stop();
-    }
-
-    private void addShooterTelemetry(boolean shooterRunning, double shooterRpm, boolean autoSpeed) {
-        telemetry.addData("Shooter / transfer", shooterRunning ? "On" : "Off");
-        if (!autoSpeed) {
-            telemetry.addData("Shooter speed (G2 X)", "MANUAL: D-pad changes RPM");
-        } else if (!distanceSpeed.hasDistance()) {
-            telemetry.addData("Shooter speed (G2 X)", "AUTO: no hive tag yet, using %.0f", SHOOTER_START_RPM);
-        } else {
-            telemetry.addData("Shooter speed (G2 X)", "AUTO from %.2f m%s%s", distanceSpeed.getDistanceMeters(),
-                    distanceSpeed.isTagVisible() ? "" : " (tag lost, holding)",
-                    distanceSpeed.isOutsideMeasured() ? " ESTIMATED RPM (not measured)" : "");
-        }
-        telemetry.addData("Shooter commanded (flywheel RPM)", "%.0f",
-                shooterRunning ? shooterRpm : 0.0);
-        telemetry.addData("G2 shooter D-pad", "up=%s down=%s",
-                gamepad2.dpad_up, gamepad2.dpad_down);
-        if (shooter.isConnected()) {
-            telemetry.addData("Shooter RPM", "%.0f", shooter.getRpm());
-            telemetry.addData("Shooter ready", shooter.isReady() ? "YES" : "no");
-            telemetry.addData("Shooter power / battery", "%.2f / %.1f V",
-                    shooter.getPower(), shooter.getBatteryVoltage());
-            telemetry.addData("Loop time (ms)", "%.0f", shooter.getLoopMs());
-        } else {
-            telemetry.addData("Shooter RPM", "Unavailable");
-        }
     }
 }

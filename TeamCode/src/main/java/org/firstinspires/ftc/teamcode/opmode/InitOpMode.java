@@ -51,7 +51,7 @@ public abstract class InitOpMode extends LinearOpMode {
     protected static final double SHOOTER_MIN_RPM = 250.0;
     protected static final long SHOOTER_RPM_SAMPLE_INTERVAL_NS = 1_000_000_000L;
 
-    // HIVE pipelines for the Loading autos' hive check and TeleOp aiming and shooter distance.
+    // HIVE pipelines for TeleOp aiming and shooter distance, and for autos that check the hive.
     protected static final int PIPE_ANY_HIVE = 0;
     protected static final int PIPE_RED_HIVE = 1;
     protected static final int PIPE_BLUE_HIVE = 2;
@@ -61,7 +61,7 @@ public abstract class InitOpMode extends LinearOpMode {
 
     // Turret angles in this code (setTurretPositionDegrees() and the autos' turret constants) are degrees from
     // the robot's forward direction, with 0 at the magnet. Positive turns the turret counterclockwise (to the
-    // robot's left, seen from above). The autos' tuned angles show this: Auto Red Garden's preload shot uses
+    // robot's left, seen from above). The autos' tuned angles show this: Auto Red 2 Tip (CC)'s preload shot uses
     // -90 while the robot faces the red wall, and the hive is to the robot's right there. Odometry aiming uses
     // the same direction. If the turret ever aims at the mirror image of the hive (as far to one side as the
     // hive is to the other), change this to -1.0.
@@ -207,11 +207,10 @@ public abstract class InitOpMode extends LinearOpMode {
     private boolean hasAimCorrection;
     private double aimCorrectionDegrees;
     private long lastAimCorrectionNanos;
-    private String aimCorrectionSource = "";
     private double lastCorrectionFrameTimestamp = Double.NaN;
-    // How far the tags' middle was from the center of the camera's view in the last frame (turret degrees).
-    private double lastTagMiddleAngle = Double.NaN;
-    private String lastOdometryReset = "none yet";
+    // The CELL the turret aims at, from updateTurretOdometryAim(). updateHiveDistance() shows it on one line
+    // with whether a hive tag is in view.
+    private String aimingAtText;
 
     protected Servo flowerRampServo;
     protected Servo stopperServo;
@@ -601,25 +600,17 @@ public abstract class InitOpMode extends LinearOpMode {
             updateOdometryResetButtons();
             if (isStopRequested()) {
                 stopTeleOpDrive();
-            } else if (manualDrive) {
-                telemetry.addData("Pose hold", "Manual driving");
-            } else if (!gamepadAssigned) {
-                telemetry.addData("Pose hold", "Waiting for gamepad 1");
-            } else if (drive.localizer instanceof PinpointLocalizer
-                    && ((PinpointLocalizer) drive.localizer).driver.getDeviceStatus()
-                    == GoBildaPinpointDriver.DeviceStatus.READY) {
-                PoseVelocity2d powers = teleOpPoseHold.update(nowNanos, drive.localizer.getPose(), velocity);
-                drive.setDrivePowers(powers);
-                if (teleOpPoseHold.isHolding()) {
-                    telemetry.addData("Pose hold", "Holding");
-                } else if (teleOpPoseHold.isSettling()) {
-                    telemetry.addData("Pose hold", "Settling");
+            } else if (gamepadAssigned && !manualDrive) {
+                // Sticks neutral: hold the pose, or stop if Pinpoint is not ready.
+                // (Manual driving and an unassigned gamepad already set the drive powers above.)
+                if (drive.localizer instanceof PinpointLocalizer
+                        && ((PinpointLocalizer) drive.localizer).driver.getDeviceStatus()
+                        == GoBildaPinpointDriver.DeviceStatus.READY) {
+                    PoseVelocity2d powers = teleOpPoseHold.update(nowNanos, drive.localizer.getPose(), velocity);
+                    drive.setDrivePowers(powers);
                 } else {
-                    telemetry.addData("Pose hold", "Waiting for valid odometry");
+                    stopTeleOpDrive();
                 }
-            } else {
-                stopTeleOpDrive();
-                telemetry.addData("Pose hold", "Waiting for Pinpoint");
             }
         } catch (RuntimeException e) {
             if (!manualDrive) {
@@ -646,13 +637,10 @@ public abstract class InitOpMode extends LinearOpMode {
         boolean right = gamepad1.dpad_right;
         boolean left = gamepad1.dpad_left;
         Pose2d reset = null;
-        String button = null;
         if (right && !resetDpadRightWasPressed) {
             reset = alliance == Alliance.RED ? RED_RESET_DPAD_RIGHT : BLUE_RESET_DPAD_RIGHT;
-            button = "D-pad right";
         } else if (left && !resetDpadLeftWasPressed) {
             reset = alliance == Alliance.RED ? RED_RESET_DPAD_LEFT : BLUE_RESET_DPAD_LEFT;
-            button = "D-pad left";
         }
         resetDpadRightWasPressed = right;
         resetDpadLeftWasPressed = left;
@@ -663,10 +651,7 @@ public abstract class InitOpMode extends LinearOpMode {
             // The odometry is right again, and older camera positions no longer match it.
             resetAimCorrection();
             cameraHistory.clear();
-            lastOdometryReset = String.format("%s to (%.0f, %.0f) at %.0f deg", button, reset.position.x,
-                    reset.position.y, Math.toDegrees(reset.heading.toDouble()));
         }
-        telemetry.addData("Last odometry reset (G1 D-pad)", lastOdometryReset);
     }
 
     /**
@@ -715,20 +700,13 @@ public abstract class InitOpMode extends LinearOpMode {
         double correction = appliedAimCorrection(nowNanos);
         double aimDegrees = AngleUnit.normalizeDegrees(odometryAimDegrees + correction);
 
-        telemetry.addData("Odometry pose", "(%.1f, %.1f) at %.0f deg",
-                pose.position.x, pose.position.y, Math.toDegrees(heading));
-        telemetry.addData("Aiming at", "%s %s CELL tags' middle (%.1f, %.1f), %.1f in away",
-                alliance, aimAtAudienceCell ? "AUDIENCE" : "FAR", cellX, cellY, Math.hypot(dx, dy));
-        addAimCorrectionTelemetry(nowNanos, correction);
+        aimingAtText = String.format("%s CELL, %.0f in away",
+                aimAtAudienceCell ? "AUDIENCE" : "FAR", Math.hypot(dx, dy));
 
         if (!turretAutoTracking || !turretZeroedAtMagnet) {
             return;
         }
         int targetTicks = turretTargetTicks(aimDegrees);
-        double targetDegrees = targetTicks / TURRET_TICKS_PER_DEGREE;
-        telemetry.addData("Turret target (deg)", "%.1f%s", targetDegrees,
-                Math.abs(AngleUnit.normalizeDegrees(targetDegrees - aimDegrees)) > 1.0
-                        ? " (travel limit, requested " + String.format("%.1f", aimDegrees) + ")" : "");
         if (!turretVelocityCommanded || targetTicks != commandedTurretTicks) {
             commandTurretPosition(targetTicks);
         }
@@ -807,14 +785,12 @@ public abstract class InitOpMode extends LinearOpMode {
 
         // The middle of the tags, as an angle from the center of the camera's view (turret degrees).
         double middleAngle;
-        String source;
         if (middleCount == 2) {
+            // Both middle tags are in view: halfway between them.
             middleAngle = middleAngleSum / 2.0;
-            source = "middle 2 tags";
         } else if (count >= 2) {
             // Fit a line through the tags' angles against their places in the row, and read it at the middle.
             middleAngle = lineValueAtZero(rowOffsets, angles, count);
-            source = count + " tags, middle from their spacing";
         } else {
             // One tag: add the angle between it and the middle, from the known layout.
             double rowDirection = aimAtAudienceCell ? 1.0 : -1.0;
@@ -822,7 +798,6 @@ public abstract class InitOpMode extends LinearOpMode {
             double tagToMiddleCcw = AngleUnit.normalizeRadians(Math.atan2(middleY - camera.y, middleX - camera.x)
                     - Math.atan2(tagY - camera.y, middleX - camera.x));
             middleAngle = angles[0] + TURRET_DEGREES_PER_CCW_DEGREE * Math.toDegrees(tagToMiddleCcw);
-            source = "1 tag, middle from the layout";
         }
         // The same middle seen from the turret's turning point, which is LIMELIGHT_FORWARD_OFFSET_IN behind the
         // camera. When the middle is in the center of the camera's view, both angles are zero.
@@ -836,8 +811,7 @@ public abstract class InitOpMode extends LinearOpMode {
         if (!Double.isFinite(sample)) {
             return;
         }
-        lastTagMiddleAngle = middleAngle;
-        addAimCorrectionSample(nowNanos, sample, source);
+        addAimCorrectionSample(nowNanos, sample);
     }
 
     /** The value at x = 0 of the straight line that best fits these points. */
@@ -890,7 +864,7 @@ public abstract class InitOpMode extends LinearOpMode {
         return before;
     }
 
-    private void addAimCorrectionSample(long nowNanos, double sampleDegrees, String source) {
+    private void addAimCorrectionSample(long nowNanos, double sampleDegrees) {
         double stepSeconds;
         if (hasAimCorrection) {
             double sinceSeconds = (nowNanos - lastAimCorrectionNanos) / 1e9;
@@ -908,7 +882,6 @@ public abstract class InitOpMode extends LinearOpMode {
         aimCorrectionDegrees = AngleUnit.normalizeDegrees(aimCorrectionDegrees + blend * change);
         hasAimCorrection = true;
         lastAimCorrectionNanos = nowNanos;
-        aimCorrectionSource = source;
     }
 
     /** The correction to add to the odometry aim now, fading once tags are gone. */
@@ -924,23 +897,6 @@ public abstract class InitOpMode extends LinearOpMode {
     private void resetAimCorrection() {
         hasAimCorrection = false;
         aimCorrectionDegrees = 0.0;
-    }
-
-    private void addAimCorrectionTelemetry(long nowNanos, double applied) {
-        if (!hasAimCorrection) {
-            telemetry.addData("AprilTag aim", "Odometry (waiting for the selected CELL's tags)");
-            return;
-        }
-        double sinceSeconds = (nowNanos - lastAimCorrectionNanos) / 1e9;
-        if (sinceSeconds <= 0.2) {
-            telemetry.addData("AprilTag aim", "Limelight (%s), center error %+.1f deg, correction %+.1f deg",
-                    aimCorrectionSource, lastTagMiddleAngle, applied);
-        } else if (sinceSeconds < AIM_CORRECTION_HOLD_S + AIM_CORRECTION_FADE_S) {
-            telemetry.addData("AprilTag aim", "Odometry with last correction (%+.1f deg, tags lost %.1f s ago)",
-                    applied, sinceSeconds);
-        } else {
-            telemetry.addData("AprilTag aim", "Odometry (tags out of view)");
-        }
     }
 
     /** Field x of the turret's turning point, for this robot pose. */
@@ -1093,11 +1049,10 @@ public abstract class InitOpMode extends LinearOpMode {
      * turret is zeroed, any of this alliance's hive tags count. getHiveDistanceMeters() returns the result.
      */
     protected void updateHiveDistance() {
-        addLimelightPipelineTelemetry();
         boolean aimedCellOnly = teleOpOdometry && turretAutoTracking && turretZeroedAtMagnet;
         FiducialResult target = null;
         double targetDistance = Double.NaN;
-        StringBuilder tagIds = new StringBuilder();
+        boolean tagSeen = false;
         LLResult result = getFreshLimelightResult();
         if (result != null && result.isValid()) {
             for (FiducialResult tag : result.getFiducialResults()) {
@@ -1106,10 +1061,7 @@ public abstract class InitOpMode extends LinearOpMode {
                     telemetry.addData("Warning: unexpected tag ID", id);
                     continue;
                 }
-                if (tagIds.length() > 0) {
-                    tagIds.append(", ");
-                }
-                tagIds.append(id);
+                tagSeen = true;
                 if (aimedCellOnly && !isAimedCellTag(id)) {
                     continue;
                 }
@@ -1129,13 +1081,15 @@ public abstract class InitOpMode extends LinearOpMode {
             }
         }
 
-        boolean tagSeen = tagIds.length() > 0;
-        telemetry.addData("Tag seen", tagSeen ? "Yes" : "No");
-        telemetry.addData("Tag IDs", tagSeen ? tagIds.toString() : "None");
+        // Where the turret aims (from updateTurretOdometryAim(), earlier in the loop) and whether a hive tag is
+        // in view, on one line.
+        if (aimingAtText == null) {
+            telemetry.addData("Tag seen", tagSeen ? "Yes" : "No");
+        } else {
+            telemetry.addData("Aiming at", "%s, %s", aimingAtText, tagSeen ? "tag seen" : "no tag");
+        }
 
         distanceTagId = target == null ? -1 : target.getFiducialId();
-        telemetry.addData("Distance tag", target == null
-                ? (aimedCellOnly ? "None on the aimed CELL" : "None") : String.valueOf(distanceTagId));
         hiveDistanceMeters = targetDistance;
         addTagDistanceTelemetry(hiveDistanceMeters);
     }
