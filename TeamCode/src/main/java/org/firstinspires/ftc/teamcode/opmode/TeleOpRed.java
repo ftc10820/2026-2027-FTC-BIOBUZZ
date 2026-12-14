@@ -62,6 +62,8 @@ public class TeleOpRed extends InitOpMode {
         boolean xWasPressed = false;
         // G2 B switches the turret between odometry aiming (the default) and manual aiming.
         boolean bWasPressed = false;
+        // G2 A turns aiming while moving on and off (on by default).
+        boolean aWasPressed = false;
         // Manual speed only: the D-pad sets this RPM.
         double manualRpm = SHOOTER_START_RPM;
         boolean dpadUpWasPressed = false;
@@ -121,6 +123,14 @@ public class TeleOpRed extends InitOpMode {
                 }
                 bWasPressed = bPressed;
 
+                // Controller 2 A turns aiming while moving (the turret lead and the RPM that goes with it) on
+                // and off. Off, the turret and the RPM work as they do with the robot stopped.
+                boolean aPressed = gamepad2.a;
+                if (aPressed && !aWasPressed) {
+                    setMovingShotEnabled(!isMovingShotEnabled());
+                }
+                aWasPressed = aPressed;
+
                 // Any time the turret passes the magnet, that becomes the new zero.
                 updateTurretMagnetRezero();
                 // Aim at the center of the selected CELL's AprilTag cluster.
@@ -157,7 +167,8 @@ public class TeleOpRed extends InitOpMode {
                 dpadUpWasPressed = dpadUpPressed;
                 dpadDownWasPressed = dpadDownPressed;
 
-                distanceSpeed.update(getHiveDistanceMeters());
+                // While moving, the RPM follows the distance the shot really covers (getShotDistanceMeters()).
+                distanceSpeed.update(getShotDistanceMeters());
                 shooterRpm = autoSpeed
                         ? Math.max(SHOOTER_MIN_RPM, distanceSpeed.getRpm(SHOOTER_START_RPM))
                         : manualRpm;
@@ -166,6 +177,7 @@ public class TeleOpRed extends InitOpMode {
                 // The custom PIDF must run every loop to hold and recover flywheel speed.
                 shooter.setTargetRpm(shooterRunning ? shooterRpm : 0.0);
                 shooter.update();
+                updateShootReadyLight();
                 if (shooter.isConnected()) {
                     intendedSpeedLine.setValue("%.0f / %.0f %s", shooterRpm, shooter.getRpm(),
                             !shooterRunning ? "(shooter off)" : shooter.isReady() ? "READY" : "spinning up");
@@ -197,6 +209,7 @@ public class TeleOpRed extends InitOpMode {
 
                 telemetry.update();
             } catch (Exception e) {
+                lightLeft.setPosition(INDICATOR_RED_POSITION);
                 stopTurretMotor();
                 handleExpection(e);
             }
