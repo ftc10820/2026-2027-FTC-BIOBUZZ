@@ -176,9 +176,9 @@ public class MovingShot {
 
     /**
      * The Limelight camera-to-tag distance (m) a stationary shot over shotDistanceIn would show, given that the
-     * camera showed cameraMeters while the turret's turning point was distanceIn from the aim point (both
-     * distances flat, along the floor). The camera is cameraForwardIn in front of the turning point, toward the
-     * target. Its height below the tags does not change, so only the flat part of the distance changes. NaN if
+     * camera showed cameraMeters while the turret's turning point was distanceIn from the tags it measured to
+     * (both distances flat, along the floor). The camera is cameraForwardIn in front of the turning point, toward
+     * the tags. Its height below the tags does not change, so only the flat part of the distance changes. NaN if
      * the numbers do not fit together.
      */
     public static double cameraDistanceForShot(double cameraMeters, double distanceIn, double shotDistanceIn,

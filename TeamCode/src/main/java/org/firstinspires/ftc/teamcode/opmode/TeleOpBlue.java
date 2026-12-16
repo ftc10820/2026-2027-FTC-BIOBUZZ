@@ -133,7 +133,7 @@ public class TeleOpBlue extends InitOpMode {
 
                 // Any time the turret passes the magnet, that becomes the new zero.
                 updateTurretMagnetRezero();
-                // Aim at the center of the selected CELL's AprilTag cluster.
+                // Aim at the selected CELL's opening. The Limelight corrects the aim with the CELL's AprilTags.
                 updateTurretOdometryAim(drive.localizer.getPose());
                 updateTurretManualAim(gamepad2.left_stick_x);
                 // Backup if the turret was not zeroed: G2 left stick turns it until it reaches the magnet.
