@@ -34,6 +34,16 @@ abstract class AllianceAutoOpMode extends InitOpMode {
     private static final double TURRET_RETURN_TIMEOUT_SECONDS = 2.0;
     protected static final double FLOWER_RAMP_UP = 0.5;
     protected static final double FLOWER_RAMP_DOWN = 0.0;
+    // hivePipeline() for autos that do not use the Limelight.
+    protected static final int NO_LIMELIGHT = -1;
+
+    // While the auto runs, its pose is saved for TeleOp this often, so TeleOp gets the last pose however the
+    // auto ends: finished, stopped early, or cut off when AUTO time runs out.
+    private static final double POSE_SAVE_INTERVAL_SECONDS = 0.1;
+
+    // Set once the odometry is set to the start pose, so the pose is worth keeping for TeleOp.
+    private boolean startPoseSet;
+    private final ElapsedTime sincePoseSaved = new ElapsedTime();
 
     protected enum HiveStatus {
         TAG_VISIBLE, TAG_MISSING, UNKNOWN
@@ -41,18 +51,25 @@ abstract class AllianceAutoOpMode extends InitOpMode {
 
     @Override
     public final void runOpMode() {
+        // An earlier auto's end pose is out of date now, even if this auto never starts.
+        clearAutoEndPose();
         initialize();
         try {
             drive.setDrivePowers(STOPPED);
             intakeMotor.setPower(0.0);
-            initializeTurretTracking(hivePipeline());
+            initializeTurret();
+            if (hivePipeline() != NO_LIMELIGHT) {
+                startLimelight(hivePipeline());
+            }
             runAuto();
         } finally {
+            // One last save: TeleOp starts its odometry from where this auto ended.
+            savePoseForTeleOp();
             try {
                 drive.setDrivePowers(STOPPED);
                 stopScoringMechanisms();
             } finally {
-                stopTurretTracking();
+                stopTurretAndLimelight();
                 // TeleOp keeps this zero, even if the turret did not stop exactly on the magnet.
                 saveTurretZeroForTeleOp();
             }
@@ -61,8 +78,13 @@ abstract class AllianceAutoOpMode extends InitOpMode {
 
     protected abstract void runAuto();
 
-    /** The Limelight pipeline for this alliance's hive tags: PIPE_RED_HIVE or PIPE_BLUE_HIVE. */
-    protected abstract int hivePipeline();
+    /**
+     * The Limelight pipeline for this alliance's hive tags (PIPE_RED_HIVE or PIPE_BLUE_HIVE), for autos that
+     * check the hive with observeHive(). Autos that do not use the Limelight keep NO_LIMELIGHT.
+     */
+    protected int hivePipeline() {
+        return NO_LIMELIGHT;
+    }
 
     protected boolean waitForAutoStart(Pose2d startPose) {
         telemetry.addData("Start pose", "(%.0f, %.0f) at %.0f deg", startPose.position.x,
@@ -81,6 +103,9 @@ abstract class AllianceAutoOpMode extends InitOpMode {
 
         drive.updatePoseEstimate();
         drive.localizer.setPose(startPose);
+        startPoseSet = true;
+        // From here on TeleOp has a pose, even if the auto is stopped right away.
+        savePoseForTeleOp();
         return true;
     }
 
@@ -94,8 +119,31 @@ abstract class AllianceAutoOpMode extends InitOpMode {
         Actions.runBlocking(packet -> {
             // Every auto loop goes through here, so the shooter PIDF updates on every loop.
             shooter.update();
-            return opModeIsActive() && action.run(packet);
+            if (!opModeIsActive()) {
+                return false;
+            }
+            trackPoseForTeleOp();
+            return action.run(packet);
         });
+    }
+
+    /**
+     * Call every auto loop. Every POSE_SAVE_INTERVAL_SECONDS it reads the odometry and saves the pose for
+     * TeleOp. Does nothing before the start pose is set.
+     */
+    private void trackPoseForTeleOp() {
+        if (startPoseSet && sincePoseSaved.seconds() >= POSE_SAVE_INTERVAL_SECONDS) {
+            drive.updatePoseEstimate();
+            savePoseForTeleOp();
+        }
+    }
+
+    /** Saves the latest pose for TeleOp, if the start pose was set. Does not read the hardware. */
+    private void savePoseForTeleOp() {
+        if (startPoseSet) {
+            saveAutoEndPoseForTeleOp(getClass().getSimpleName());
+            sincePoseSaved.reset();
+        }
     }
 
     protected TrajectoryActionBuilder addPickupCycles(TrajectoryActionBuilder path, Vector2d pickup,
@@ -173,6 +221,7 @@ abstract class AllianceAutoOpMode extends InitOpMode {
             }
             telemetry.update();
             shooter.update();
+            trackPoseForTeleOp();
             sleep(10);
         }
 

@@ -256,6 +256,10 @@ public final class MecanumDrive {
     }
 
     public void setDrivePowers(PoseVelocity2d powers) {
+        setDrivePowers(powers, 1.0);
+    }
+
+    public void setDrivePowers(PoseVelocity2d powers, double powerScale) {
         MecanumKinematics.WheelVelocities<Time> wheelVels = new MecanumKinematics(1).inverse(
                 PoseVelocity2dDual.constant(powers, 1));
 
@@ -264,10 +268,11 @@ public final class MecanumDrive {
             maxPowerMag = Math.max(maxPowerMag, power.value());
         }
 
-        leftFront.setPower(wheelVels.leftFront.get(0) / maxPowerMag);
-        leftBack.setPower(wheelVels.leftBack.get(0) / maxPowerMag);
-        rightBack.setPower(wheelVels.rightBack.get(0) / maxPowerMag);
-        rightFront.setPower(wheelVels.rightFront.get(0) / maxPowerMag);
+        // Scale after normalization so combined translation and turning are reduced equally.
+        leftFront.setPower(wheelVels.leftFront.get(0) / maxPowerMag * powerScale);
+        leftBack.setPower(wheelVels.leftBack.get(0) / maxPowerMag * powerScale);
+        rightBack.setPower(wheelVels.rightBack.get(0) / maxPowerMag * powerScale);
+        rightFront.setPower(wheelVels.rightFront.get(0) / maxPowerMag * powerScale);
     }
 
     public final class FollowTrajectoryAction implements Action {

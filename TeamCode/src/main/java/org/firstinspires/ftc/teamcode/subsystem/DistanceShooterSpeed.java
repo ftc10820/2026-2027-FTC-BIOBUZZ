@@ -2,16 +2,13 @@ package org.firstinspires.ftc.teamcode.subsystem;
 
 import com.acmerobotics.dashboard.config.Config;
 import com.qualcomm.robotcore.util.ElapsedTime;
-import com.qualcomm.robotcore.util.Range;
 
 /**
- * Picks the flywheel RPM from the Limelight camera-to-hive-tag distance and the battery voltage.
+ * Picks the flywheel RPM from the smoothed Limelight camera-to-hive-tag distance.
  *
- * RPM = table RPM at the (smoothed) distance + RPM_PER_VOLT * (battery - CALIBRATION_VOLTAGE)
- *
- * The table is filled in between measured points. Past either end it keeps following the
- * table's overall slope for at most MAX_EXTRAPOLATION_M, then holds. When the tag drops out
- * of view it keeps using the last distance it saw.
+ * The table is filled in between its rows. Past either end it keeps changing at that end's slope
+ * (BELOW_TABLE_RPM_PER_M, ABOVE_TABLE_RPM_PER_M) for at most MAX_EXTRAPOLATION_M, then holds. When
+ * the tag drops out of view it keeps using the last distance it saw.
  *
  * Call update() once per loop, then getRpm(). The public static values can be changed live
  * from FTC Dashboard under "DistanceShooterSpeed".
@@ -19,26 +16,30 @@ import com.qualcomm.robotcore.util.Range;
 @Config
 public class DistanceShooterSpeed {
     // Camera-to-tag distance (m) and the flywheel RPM to shoot at from there. Measured at about
-    // 10-11 V, then raised 100 RPM each because shots were landing short. Keep the distances in increasing order.
-    private static final double[] DISTANCES_M = {1.30, 1.35, 1.40, 1.45, 1.50, 1.55};
-    private static final double[] TABLE_RPM = {1650, 1700, 1750, 1750, 1750, 1800};
+    // 10-11 V, then raised 100 RPM each because shots were landing short, then lowered 50 RPM each because
+    // they overshot (was 1650, 1700, 1750, 1750, 1750, 1800). Keep the distances in increasing order.
+    // Only 1.30 to 1.55 m were measured. The rows from 1.60 m to 2.50 m are NOT measured: they rise
+    // 300 RPM per m from 1750 at 1.55 m. That is half the measured rows' overall slope (600 RPM per m, from
+    // 1600 at 1.30 m to 1750 at 1.55 m), close to the measured 1.40 to 1.55 m trend. They were at 600 RPM per m
+    // (1780, 1840, 1900, 1960, 2020, 2080, 2140, 2200, 2260, 2320) and overshot. Replace them with measured
+    // values as you test.
+    private static final double[] DISTANCES_M = {1.30, 1.35, 1.40, 1.45, 1.50, 1.55,
+            1.60, 1.70, 1.80, 1.90, 2.00, 2.10, 2.20, 2.30, 2.40, 2.50};
+    private static final double[] TABLE_RPM = {1600, 1650, 1700, 1700, 1700, 1750,
+            1765, 1795, 1825, 1855, 1885, 1915, 1945, 1975, 2005, 2035};
+    // The measured part of the table (see above).
+    private static final double FIRST_MEASURED_M = 1.30;
+    private static final double LAST_MEASURED_M = 1.55;
 
-    // Battery voltage the table was measured at.
-    public static double CALIBRATION_VOLTAGE = 10.5;
-    // RPM added for each volt above CALIBRATION_VOLTAGE (removed for each volt below).
-    // Negative because a fuller battery recovers the flywheel faster between balls, so the
-    // same RPM shoots farther. ESTIMATE: tune it with a charged battery (see the TeleOp notes).
-    public static double RPM_PER_VOLT = -20.0;
-    // Voltage readings are clipped to this range before the correction.
-    public static double MIN_VOLTAGE = 9.0;
-    public static double MAX_VOLTAGE = 14.0;
-
-    // How far past the ends of the table to keep following its slope.
+    // Past the ends of the table the RPM keeps changing at these rates (RPM per m). Below it: the measured
+    // rows' overall slope. Above it: the slope of the estimated rows.
+    private static final double BELOW_TABLE_RPM_PER_M = 600.0;
+    private static final double ABOVE_TABLE_RPM_PER_M = 300.0;
+    // How far past the ends of the table to keep following those slopes.
     public static double MAX_EXTRAPOLATION_M = 0.15;
 
-    // Smoothing time constants, so camera noise and voltage sag do not make the flywheel hunt.
+    // Smooth camera noise before looking up the target RPM.
     public static double DISTANCE_SMOOTHING_S = 0.15;
-    public static double VOLTAGE_SMOOTHING_S = 1.0;
     // A tag that comes back after this long out of view starts the smoothing fresh.
     public static double TAG_REACQUIRE_S = 0.5;
     // The RPM only changes when the new value is at least this far from the current one.
@@ -47,15 +48,13 @@ public class DistanceShooterSpeed {
     private final ElapsedTime loopTimer = new ElapsedTime();
     private final ElapsedTime sinceTagSeen = new ElapsedTime();
     private double smoothedDistance = Double.NaN;
-    private double smoothedVoltage = Double.NaN;
     private double outputRpm = Double.NaN;
     private boolean tagVisible;
 
     /**
      * @param distanceMeters camera-to-tag distance this loop, or NaN when no hive tag is in view
-     * @param batteryVoltage the latest battery voltage reading
      */
-    public void update(double distanceMeters, double batteryVoltage) {
+    public void update(double distanceMeters) {
         double dt = loopTimer.seconds();
         loopTimer.reset();
 
@@ -69,14 +68,8 @@ public class DistanceShooterSpeed {
             sinceTagSeen.reset();
         }
 
-        if (Double.isFinite(batteryVoltage) && batteryVoltage > 0.0) {
-            double volts = Range.clip(batteryVoltage, MIN_VOLTAGE, MAX_VOLTAGE);
-            smoothedVoltage = Double.isNaN(smoothedVoltage)
-                    ? volts : smooth(smoothedVoltage, volts, dt, VOLTAGE_SMOOTHING_S);
-        }
-
         if (hasDistance()) {
-            double rpm = getTableRpm() + getBatteryCorrectionRpm();
+            double rpm = tableRpm(smoothedDistance);
             if (Double.isNaN(outputRpm) || Math.abs(rpm - outputRpm) >= RPM_HYSTERESIS) {
                 outputRpm = rpm;
             }
@@ -102,32 +95,20 @@ public class DistanceShooterSpeed {
         return smoothedDistance;
     }
 
-    public double getVoltage() {
-        return smoothedVoltage;
-    }
-
-    /** True when the distance is past the ends of the measured table. */
-    public boolean isOutsideTable() {
-        return hasDistance() && (smoothedDistance < DISTANCES_M[0]
-                || smoothedDistance > DISTANCES_M[DISTANCES_M.length - 1]);
-    }
-
-    public double getTableRpm() {
-        return tableRpm(smoothedDistance);
-    }
-
-    public double getBatteryCorrectionRpm() {
-        return Double.isNaN(smoothedVoltage) ? 0.0 : RPM_PER_VOLT * (smoothedVoltage - CALIBRATION_VOLTAGE);
+    /** True when the distance is outside the measured rows, so the RPM is an estimate. */
+    public boolean isOutsideMeasured() {
+        return hasDistance() && (smoothedDistance < FIRST_MEASURED_M || smoothedDistance > LAST_MEASURED_M);
     }
 
     static double tableRpm(double distance) {
         int last = DISTANCES_M.length - 1;
-        double slope = (TABLE_RPM[last] - TABLE_RPM[0]) / (DISTANCES_M[last] - DISTANCES_M[0]);
         if (distance <= DISTANCES_M[0]) {
-            return TABLE_RPM[0] - slope * Math.min(DISTANCES_M[0] - distance, MAX_EXTRAPOLATION_M);
+            return TABLE_RPM[0]
+                    - BELOW_TABLE_RPM_PER_M * Math.min(DISTANCES_M[0] - distance, MAX_EXTRAPOLATION_M);
         }
         if (distance >= DISTANCES_M[last]) {
-            return TABLE_RPM[last] + slope * Math.min(distance - DISTANCES_M[last], MAX_EXTRAPOLATION_M);
+            return TABLE_RPM[last]
+                    + ABOVE_TABLE_RPM_PER_M * Math.min(distance - DISTANCES_M[last], MAX_EXTRAPOLATION_M);
         }
         for (int i = 1; i <= last; i++) {
             if (distance <= DISTANCES_M[i]) {

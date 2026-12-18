@@ -29,15 +29,12 @@
 
 package org.firstinspires.ftc.teamcode.opmode;
 
-import com.acmerobotics.roadrunner.PoseVelocity2d;
-import com.acmerobotics.roadrunner.Vector2d;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 
 import org.firstinspires.ftc.robotcore.external.Telemetry;
 import org.firstinspires.ftc.teamcode.subsystem.DistanceShooterSpeed;
 
-// Drive loop copied from the FTC SDK sample BasicOmniOpMode_Linear.
-// Uses our shared hardware initialization and adds intake, shooter, transfer, and flower ramp controls.
+// Uses shared drivetrain controls and adds intake, shooter, transfer, and flower ramp controls.
 @TeleOp(name="TeleOp Red", group="FTC10820")
 public class TeleOpRed extends InitOpMode {
     private final DistanceShooterSpeed distanceSpeed = new DistanceShooterSpeed();
@@ -46,39 +43,48 @@ public class TeleOpRed extends InitOpMode {
     public void runOpMode() {
         initialize();
         try {
-            initializeTurretTracking(PIPE_RED_HIVE);
+            initializeTurret();
+            // The Limelight tracks the AprilTag cluster and measures distance for auto shooter speed.
+            startLimelight(PIPE_RED_HIVE);
+            // Odometry starts from where the auto ended, or from the default start pose if no auto ran.
+            initializeTeleOpOdometry(Alliance.RED);
             runDriverControls();
         } finally {
-            stopTurretTracking();
+            stopTurretAndLimelight();
         }
     }
 
     private void runDriverControls() {
         boolean shooterRunning = false;
         double shooterRpm = SHOOTER_START_RPM;
-        // Auto speed picks the RPM from the hive tag distance and battery; G2 X switches to manual.
+        // Auto speed picks the RPM from the hive tag distance. G2 X switches to manual.
         boolean autoSpeed = true;
         boolean xWasPressed = false;
-        // G2 B switches the turret between Limelight tracking (the default) and manual aiming.
+        // G2 B switches the turret between odometry aiming (the default) and manual aiming.
         boolean bWasPressed = false;
+        // G2 A turns aiming while moving on and off (on by default).
+        boolean aWasPressed = false;
         // Manual speed only: the D-pad sets this RPM.
         double manualRpm = SHOOTER_START_RPM;
         boolean dpadUpWasPressed = false;
         boolean dpadDownWasPressed = false;
         boolean stopperOpen = false;
         boolean yWasPressed = false;
+        boolean gamepad1XWasPressed = false;
         boolean rightBumperWasPressed = false;
         boolean flowerRampAtPositionHalf = true;
         boolean leftBumperWasPressed = false;
 
-        // Keep the turret zero from auto, so tracking works even if the turret is not on the magnet.
+        // Keep the turret zero from auto, so aiming works even if the turret is not on the magnet.
         // The magnet still re-zeroes it, during INIT or whenever the turret passes it.
         useTurretZeroFromAuto();
+        // INIT: also shows the odometry start pose: the auto's final pose, or the default if there is none.
         waitForTurretZeroAtMagnet();
         waitForStart();
         if (isStopRequested()) {
             return;
         }
+        startTeleOpOdometry();
 
         int opModeCtr = 0 ;
         while (opModeIsActive()) {
@@ -89,19 +95,10 @@ public class TeleOpRed extends InitOpMode {
                 //telemetry.addData("Testing OpMode loop", "Counter " + opModeCtr);
                 //telemetry.update();
 
-                // POV Mode uses left joystick to go forward & strafe, and right joystick to rotate.
-                double axial = -gamepad1.left_stick_y;  // Note: pushing stick forward gives negative value
-                // Road Runner uses positive left strafe and counterclockwise rotation.
-                double lateral = -gamepad1.left_stick_x;
-                double yaw = -gamepad1.right_stick_x;
-                axial = Math.pow(axial,3);
-                lateral = Math.pow(lateral,3);
-                yaw = Math.pow(yaw,3);
-
-                drive.setDrivePowers(new PoseVelocity2d(new Vector2d(
-                        Double.isFinite(axial) ? axial : 0.0,
-                        Double.isFinite(lateral) ? lateral : 0.0),
-                        Double.isFinite(yaw) ? yaw : 0.0));
+                telemetry.clearAll();
+                // Top of the screen: the shooter's set speed and its actual speed, on one line. Filled in below.
+                Telemetry.Item intendedSpeedLine = telemetry.addData("SHOOTER RPM intended / actual", "");
+                updateTeleOpDrive();
 
                 // Hold left trigger to reverse or right trigger to run forward; reverse has priority.
                 if (gamepad1.left_trigger > 0.0)
@@ -119,26 +116,30 @@ public class TeleOpRed extends InitOpMode {
 
                 rightBumperWasPressed = rightBumperPressed;
 
-                telemetry.clearAll();
-                // Top of the screen: the speed the shooter is set to shoot at. Filled in below.
-                Telemetry.Item intendedSpeedLine = telemetry.addData("SHOOTER RPM intended / actual", "");
-
-                // Controller 2 B switches the turret between Limelight tracking and manual aiming.
+                // Controller 2 B switches the turret between automatic and manual aiming.
                 boolean bPressed = gamepad2.b;
                 if (bPressed && !bWasPressed) {
                     setTurretAutoTracking(!isTurretAutoTracking());
                 }
                 bWasPressed = bPressed;
-                telemetry.addData("Turret aim (G2 B)", isTurretAutoTracking()
-                        ? "AUTO: Limelight tracking" : "MANUAL: G2 left stick");
+
+                // Controller 2 A turns aiming while moving (the turret lead and the RPM that goes with it) on
+                // and off. Off, the turret and the RPM work as they do with the robot stopped.
+                boolean aPressed = gamepad2.a;
+                if (aPressed && !aWasPressed) {
+                    setMovingShotEnabled(!isMovingShotEnabled());
+                }
+                aWasPressed = aPressed;
 
                 // Any time the turret passes the magnet, that becomes the new zero.
                 updateTurretMagnetRezero();
-                // Track the hive first so this loop's tag distance sets this loop's shooter speed.
-                updateTurretTracking();
+                // Aim at the selected CELL's opening. The Limelight corrects the aim with the CELL's AprilTags.
+                updateTurretOdometryAim(drive.localizer.getPose());
                 updateTurretManualAim(gamepad2.left_stick_x);
                 // Backup if the turret was not zeroed: G2 left stick turns it until it reaches the magnet.
                 updateTurretManualBackup(gamepad2.left_stick_x);
+                // Read the hive tag distance first so this loop's distance sets this loop's shooter speed.
+                updateHiveDistance();
 
                 // Controller 2 X switches between auto speed and manual speed once per press.
                 boolean xPressed = gamepad2.x;
@@ -166,7 +167,8 @@ public class TeleOpRed extends InitOpMode {
                 dpadUpWasPressed = dpadUpPressed;
                 dpadDownWasPressed = dpadDownPressed;
 
-                distanceSpeed.update(getHiveDistanceMeters(), shooter.getBatteryVoltage());
+                // While moving, the RPM follows the distance the shot really covers (getShotDistanceMeters()).
+                distanceSpeed.update(getShotDistanceMeters());
                 shooterRpm = autoSpeed
                         ? Math.max(SHOOTER_MIN_RPM, distanceSpeed.getRpm(SHOOTER_START_RPM))
                         : manualRpm;
@@ -175,12 +177,19 @@ public class TeleOpRed extends InitOpMode {
                 // The custom PIDF must run every loop to hold and recover flywheel speed.
                 shooter.setTargetRpm(shooterRunning ? shooterRpm : 0.0);
                 shooter.update();
-                intendedSpeedLine.setValue("%.0f / %.0f %s", shooterRpm, shooter.getRpm(),
-                        !shooterRunning ? "(shooter off)" : shooter.isReady() ? "READY" : "spinning up");
+                updateShootReadyLight();
+                if (shooter.isConnected()) {
+                    intendedSpeedLine.setValue("%.0f / %.0f %s", shooterRpm, shooter.getRpm(),
+                            !shooterRunning ? "(shooter off)" : shooter.isReady() ? "READY" : "spinning up");
+                } else {
+                    intendedSpeedLine.setValue("%.0f / Unavailable (no shooter motor)", shooterRpm);
+                }
 
-                // Toggle the stopper once per gamepad 2 Y press, independently of the shooter.
+                // Toggle the gate (stopper) once per press of gamepad 2 Y or gamepad 1 X, independently of the
+                // shooter. Both buttons switch the same gate, so either driver can open or close it.
                 boolean yPressed = gamepad2.y;
-                if (yPressed && !yWasPressed) {
+                boolean gamepad1XPressed = gamepad1.x;
+                if ((yPressed && !yWasPressed) || (gamepad1XPressed && !gamepad1XWasPressed)) {
                     stopperOpen = !stopperOpen;
                     stopperServo.setPosition(stopperOpen
                             ? STOPPER_OPEN_POSITION : STOPPER_CLOSED_POSITION);
@@ -188,6 +197,7 @@ public class TeleOpRed extends InitOpMode {
                             ? INDICATOR_GREEN_POSITION : INDICATOR_RED_POSITION);
                 }
                 yWasPressed = yPressed;
+                gamepad1XWasPressed = gamepad1XPressed;
 
                 // Toggle once per left-bumper press, even when the button is held down.
                 boolean leftBumperPressed = gamepad1.left_bumper;
@@ -197,50 +207,18 @@ public class TeleOpRed extends InitOpMode {
                 }
                 leftBumperWasPressed = leftBumperPressed;
 
-                addShooterTelemetry(shooterRunning, shooterRpm, autoSpeed);
                 telemetry.update();
             } catch (Exception e) {
+                lightLeft.setPosition(INDICATOR_RED_POSITION);
                 stopTurretMotor();
                 handleExpection(e);
             }
         }
 
-        drive.leftFront.setPower(0.0);
-        drive.rightFront.setPower(0.0);
-        drive.leftBack.setPower(0.0);
-        drive.rightBack.setPower(0.0);
+        stopTeleOpDrive();
         intakeMotor.setPower(0.0);
         stopperServo.setPosition(STOPPER_CLOSED_POSITION);
         transferMotor.setPower(0.0);
         shooter.stop();
-    }
-
-    private void addShooterTelemetry(boolean shooterRunning, double shooterRpm, boolean autoSpeed) {
-        telemetry.addData("Shooter / transfer", shooterRunning ? "On" : "Off");
-        if (!autoSpeed) {
-            telemetry.addData("Shooter speed (G2 X)", "MANUAL: D-pad changes RPM");
-        } else if (!distanceSpeed.hasDistance()) {
-            telemetry.addData("Shooter speed (G2 X)", "AUTO: no hive tag yet, using %.0f", SHOOTER_START_RPM);
-        } else {
-            telemetry.addData("Shooter speed (G2 X)", "AUTO from %.2f m%s%s", distanceSpeed.getDistanceMeters(),
-                    distanceSpeed.isTagVisible() ? "" : " (tag lost, holding)",
-                    distanceSpeed.isOutsideTable() ? " OUTSIDE TABLE" : "");
-            telemetry.addData("Auto RPM: table + battery", "%.0f %+.0f (%.1f V)",
-                    distanceSpeed.getTableRpm(), distanceSpeed.getBatteryCorrectionRpm(),
-                    distanceSpeed.getVoltage());
-        }
-        telemetry.addData("Shooter commanded (flywheel RPM)", "%.0f",
-                shooterRunning ? shooterRpm : 0.0);
-        telemetry.addData("G2 shooter D-pad", "up=%s down=%s",
-                gamepad2.dpad_up, gamepad2.dpad_down);
-        if (shooter.isConnected()) {
-            telemetry.addData("Shooter RPM", "%.0f", shooter.getRpm());
-            telemetry.addData("Shooter ready", shooter.isReady() ? "YES" : "no");
-            telemetry.addData("Shooter power / battery", "%.2f / %.1f V",
-                    shooter.getPower(), shooter.getBatteryVoltage());
-            telemetry.addData("Loop time (ms)", "%.0f", shooter.getLoopMs());
-        } else {
-            telemetry.addData("Shooter RPM", "Unavailable");
-        }
     }
 }
