@@ -210,6 +210,7 @@ public abstract class InitOpMode extends LinearOpMode {
     private static volatile AutoEndPose autoEndPose;
     // TeleOp odometry and aiming.
     private static final double DRIVE_STICK_DEADBAND = 0.05;
+    private static final double TELEOP_DRIVE_POWER_SCALE = 1.00;
     private final TeleOpPoseHold teleOpPoseHold = new TeleOpPoseHold();
     private boolean teleOpOdometry;
     private Alliance alliance = Alliance.RED;
@@ -621,7 +622,8 @@ public abstract class InitOpMode extends LinearOpMode {
         if (manualDrive) {
             teleOpPoseHold.reset();
             drive.setDrivePowers(new PoseVelocity2d(
-                    new Vector2d(Math.pow(axial, 3), Math.pow(lateral, 3)), Math.pow(turn, 3)));
+                    new Vector2d(Math.pow(axial, 3), Math.pow(lateral, 3)), Math.pow(turn, 3)),
+                    TELEOP_DRIVE_POWER_SCALE);
         } else if (!gamepadAssigned) {
             stopTeleOpDrive();
         } else if (!teleOpPoseHold.isSettling() && !teleOpPoseHold.isHolding()) {
@@ -644,7 +646,7 @@ public abstract class InitOpMode extends LinearOpMode {
                         && ((PinpointLocalizer) drive.localizer).driver.getDeviceStatus()
                         == GoBildaPinpointDriver.DeviceStatus.READY) {
                     PoseVelocity2d powers = teleOpPoseHold.update(nowNanos, drive.localizer.getPose(), velocity);
-                    drive.setDrivePowers(powers);
+                    drive.setDrivePowers(powers, TELEOP_DRIVE_POWER_SCALE);
                 } else {
                     stopTeleOpDrive();
                 }
