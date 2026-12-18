@@ -38,7 +38,6 @@ public class AutoRedGarden extends AllianceAutoOpMode {
 
     private static final double FIRST_TURRET_DEGREES = -80.0;
     private static final double SECOND_TURRET_DEGREES = -170.0;
-    private static final double NOT_TIPPED_TURRET_DEGREES = -115.0;
     private static final double SCAN_MIN_DEGREES = -150.0;
     private static final double SCAN_MAX_DEGREES = -100.0;
 
@@ -48,9 +47,9 @@ public class AutoRedGarden extends AllianceAutoOpMode {
 
     private static final int WATCHED_TAG_MIN = 34;
     private static final int WATCHED_TAG_MAX = 37;
-    private static final double TAG_CONFIRM_SECONDS = 1.5;
+    private static final double TAG_CONFIRM_SECONDS = 0.4;
     private static final double TAG_DROPOUT_SECONDS = 0.25;
-    private static final double MAX_SCAN_SECONDS = 12.0;
+    private static final double MAX_SCAN_SECONDS = 3.5;
 
     private static final double SPIN_UP_SECONDS = 3.0;
     private static final double FLOWER_INTAKE_SECONDS = 1.5;
@@ -61,14 +60,20 @@ public class AutoRedGarden extends AllianceAutoOpMode {
 
     private boolean hiveFlipped = false;
 
+    private Action tippedHiveRoute;
+    private Action notTippedHiveRoute;
+
     @Override
     protected void runAuto() {
         hiveFlipped = false;
 
+        tippedHiveRoute = buildTippedHiveRoute();
+        notTippedHiveRoute = buildNotTippedHiveRoute();
+
         Action auto = new SequentialAction(
                 buildPreload(),
                 buildFirstFlowerDrive(),
-                new HiveScanAction(),
+                new HiveScanOnceAction(),
                 new PostScanBranchAction()
         );
 
@@ -113,6 +118,8 @@ public class AutoRedGarden extends AllianceAutoOpMode {
         private final ElapsedTime lastSeenTimer = new ElapsedTime();
         private boolean initialized = false;
         private boolean seeingTag = false;
+        private double sweepPhase = 0.0;
+        private double lastLoopTime = 0.0;
 
         @Override
         public boolean run(@NonNull TelemetryPacket packet) {
@@ -120,12 +127,70 @@ public class AutoRedGarden extends AllianceAutoOpMode {
                 scanTimer.reset();
                 seenTimer.reset();
                 lastSeenTimer.reset();
+                lastLoopTime = 0.0;
                 initialized = true;
             }
 
             double elapsed = scanTimer.seconds();
-            double t = 0.5 * (1.0 - Math.cos(elapsed * Math.PI / 0.6));
-            setTurretPositionDegrees(SCAN_MIN_DEGREES + t * (SCAN_MAX_DEGREES - SCAN_MIN_DEGREES));
+            double dt = elapsed - lastLoopTime;
+            lastLoopTime = elapsed;
+
+            LLResult frame = getFreshLimelightResult();
+            if (hasWatchedTag(frame)) {
+                if (!seeingTag) {
+                    seenTimer.reset();
+                    seeingTag = true;
+                }
+                lastSeenTimer.reset();
+            } else if (seeingTag && lastSeenTimer.seconds() > TAG_DROPOUT_SECONDS) {
+                seeingTag = false;
+            }
+
+            if (!seeingTag) {
+                sweepPhase += dt;
+                double t = 0.5 * (1.0 - Math.cos(sweepPhase * Math.PI / 0.6));
+                setTurretPositionDegrees(SCAN_MIN_DEGREES + t * (SCAN_MAX_DEGREES - SCAN_MIN_DEGREES));
+            }
+
+            if (seeingTag && seenTimer.seconds() >= TAG_CONFIRM_SECONDS) {
+                hiveFlipped = true;
+            }
+
+            if (elapsed >= FLOWER_INTAKE_SECONDS && (hiveFlipped || elapsed >= MAX_SCAN_SECONDS)) {
+                intakeMotor.setPower(0.0);
+                return false;
+            }
+            return true;
+        }
+
+        @Override
+        public void preview(@NonNull Canvas fieldOverlay) {
+        }
+    }
+
+    private class HiveScanOnceAction implements Action {
+        private final ElapsedTime scanTimer = new ElapsedTime();
+        private final ElapsedTime seenTimer = new ElapsedTime();
+        private final ElapsedTime lastSeenTimer = new ElapsedTime();
+        private boolean initialized = false;
+        private boolean seeingTag = false;
+        private double sweepPhase = 0.0;
+        private double lastLoopTime = 0.0;
+
+        @Override
+        public boolean run(@NonNull TelemetryPacket packet) {
+            if (!initialized) {
+                scanTimer.reset();
+                seenTimer.reset();
+                lastSeenTimer.reset();
+                lastLoopTime = 0.0;
+                initialized = true;
+            }
+
+            double elapsed = scanTimer.seconds();
+            double dt = elapsed - lastLoopTime;
+            lastLoopTime = elapsed;
+            hiveFlipped = true;
 
             LLResult frame = getFreshLimelightResult();
             if (hasWatchedTag(frame)) {
@@ -139,7 +204,7 @@ public class AutoRedGarden extends AllianceAutoOpMode {
             }
 
             if (seeingTag && seenTimer.seconds() >= TAG_CONFIRM_SECONDS) {
-                hiveFlipped = true;
+                hiveFlipped = false;
             }
 
             if (elapsed >= FLOWER_INTAKE_SECONDS && (hiveFlipped || elapsed >= MAX_SCAN_SECONDS)) {
@@ -167,23 +232,25 @@ public class AutoRedGarden extends AllianceAutoOpMode {
     }
 
     private class PostScanBranchAction implements Action {
-        private Action branch = null;
+        private Action selectedBranch = null;
 
         @Override
         public boolean run(@NonNull TelemetryPacket packet) {
-            if (branch == null) {
-                branch = hiveFlipped ? buildSecondShotRoute() : buildParkBailoutRoute();
+            if (selectedBranch == null) {
+                selectedBranch = hiveFlipped ? tippedHiveRoute : notTippedHiveRoute;
             }
-            return branch.run(packet);
+            return selectedBranch.run(packet);
         }
 
         @Override
         public void preview(@NonNull Canvas fieldOverlay) {
-            buildSecondShotRoute().preview(fieldOverlay);
+            if (tippedHiveRoute != null) {
+                tippedHiveRoute.preview(fieldOverlay);
+            }
         }
     }
 
-    private Action buildSecondShotRoute() {
+    private Action buildTippedHiveRoute() {
         TrajectoryActionBuilder toSecondShot = autoActionBuilder(
                 new Pose2d(FIRST_FLOWER_PICKUP, CLOCKWISE_QUARTER_TURN))
                 .stopAndAdd(() -> setTurretPositionDegrees(0.0))
@@ -219,17 +286,27 @@ public class AutoRedGarden extends AllianceAutoOpMode {
                 .build();
     }
 
-    private Action buildParkBailoutRoute() {
-        TrajectoryActionBuilder shootBeforePark = autoActionBuilder(
+    private Action buildNotTippedHiveRoute() {
+        TrajectoryActionBuilder returnToStartAndShoot = autoActionBuilder(
                 new Pose2d(FIRST_FLOWER_PICKUP, CLOCKWISE_QUARTER_TURN))
                 .stopAndAdd(() -> {
                     flowerRampServo.setPosition(FLOWER_RAMP_UP);
-                    setTurretPositionDegrees(NOT_TIPPED_TURRET_DEGREES);
+                    setTurretPositionDegrees(FIRST_TURRET_DEGREES);
+                    setShooterRpm(PRELOAD_RPM);
                 })
-                .strafeToConstantHeading(FIRST_FLOWER_EXIT);
+                .strafeToConstantHeading(FIRST_FLOWER_EXIT)
+                .strafeToConstantHeading(new Vector2d(FIRST_FLOWER_PICKUP.x, -45))
+                .strafeToConstantHeading(START_POSE.position);
 
-        return addShot(shootBeforePark, true)
-                .stopAndAdd(() -> setShooterRpm(0.0))
+        return addShot(returnToStartAndShoot, true)
+                .stopAndAdd(() -> {
+                    setShooterRpm(0.0);
+                    transferMotor.setPower(0.0);
+                    intakeMotor.setPower(0.0);
+                    setGateOpen(false);
+                })
+                .strafeToConstantHeading(new Vector2d(FIRST_FLOWER_PICKUP.x, -45))
+                .strafeToConstantHeading(SECOND_SHOT_APPROACH)
                 .strafeToConstantHeading(PARK_POSITION,
                         drive.kinematics.new WheelVelConstraint(PARK_MAX_WHEEL_SPEED), PARK_ACCEL)
                 .afterTime(0.0, returnTurretToMagnet())
