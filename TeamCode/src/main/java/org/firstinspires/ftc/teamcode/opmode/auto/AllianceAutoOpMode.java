@@ -16,6 +16,7 @@ import com.qualcomm.robotcore.util.ElapsedTime;
 
 import org.firstinspires.ftc.teamcode.MecanumDrive;
 import org.firstinspires.ftc.teamcode.opmode.InitOpMode;
+import org.firstinspires.ftc.teamcode.subsystem.DistanceShooterSpeed;
 
 import java.util.Arrays;
 import java.util.function.IntPredicate;
@@ -34,8 +35,10 @@ abstract class AllianceAutoOpMode extends InitOpMode {
     private static final double TURRET_RETURN_TIMEOUT_SECONDS = 2.0;
     protected static final double FLOWER_RAMP_UP = 0.5;
     protected static final double FLOWER_RAMP_DOWN = 0.0;
-    // hivePipeline() for autos that do not use the Limelight.
-    protected static final int NO_LIMELIGHT = -1;
+    // Both routes used this preload speed before they had a camera distance.
+    private static final double PRELOAD_FALLBACK_RPM = 1750.0;
+    private final DistanceShooterSpeed distanceSpeed = new DistanceShooterSpeed();
+    private boolean trackingHive;
 
     // While the auto runs, its pose is saved for TeleOp this often, so TeleOp gets the last pose however the
     // auto ends: finished, stopped early, or cut off when AUTO time runs out.
@@ -58,9 +61,7 @@ abstract class AllianceAutoOpMode extends InitOpMode {
             drive.setDrivePowers(STOPPED);
             intakeMotor.setPower(0.0);
             initializeTurret();
-            if (hivePipeline() != NO_LIMELIGHT) {
-                startLimelight(hivePipeline());
-            }
+            startHiveLimelight(autoAlliance());
             runAuto();
         } finally {
             // One last save: TeleOp starts its odometry from where this auto ended.
@@ -78,13 +79,7 @@ abstract class AllianceAutoOpMode extends InitOpMode {
 
     protected abstract void runAuto();
 
-    /**
-     * The Limelight pipeline for this alliance's hive tags (PIPE_RED_HIVE or PIPE_BLUE_HIVE), for autos that
-     * check the hive with observeHive(). Autos that do not use the Limelight keep NO_LIMELIGHT.
-     */
-    protected int hivePipeline() {
-        return NO_LIMELIGHT;
-    }
+    protected abstract Alliance autoAlliance();
 
     protected boolean waitForAutoStart(Pose2d startPose) {
         telemetry.addData("Start pose", "(%.0f, %.0f) at %.0f deg", startPose.position.x,
@@ -116,15 +111,34 @@ abstract class AllianceAutoOpMode extends InitOpMode {
     }
 
     protected void runActions(Action action) {
+        trackingHive = true;
         Actions.runBlocking(packet -> {
-            // Every auto loop goes through here, so the shooter PIDF updates on every loop.
-            shooter.update();
             if (!opModeIsActive()) {
                 return false;
             }
             trackPoseForTeleOp();
-            return action.run(packet);
+            // A drive action updates the pose while moving. During waits, trackPoseForTeleOp refreshes it.
+            boolean running = action.run(packet);
+            if (trackingHive) {
+                updateHiveTracking();
+            }
+            return running;
         });
+    }
+
+    private void updateHiveTracking() {
+        updateTurretMagnetRezero();
+        updateTurretOdometryAim(drive.localizer.getPose());
+        updateHiveDistance();
+        distanceSpeed.update(getHiveDistanceMeters());
+        shooter.setTargetRpm(distanceSpeed.getRpm(PRELOAD_FALLBACK_RPM));
+        shooter.update();
+
+        String source = distanceSpeed.isTagVisible() ? "tag" :
+                distanceSpeed.hasDistance() ? "last tag" : "preload fallback";
+        telemetry.addData("Shooter target / actual RPM", "%.0f / %.0f (%s)",
+                shooter.getTargetRpm(), shooter.getRpm(), source);
+        telemetry.update();
     }
 
     /**
@@ -163,8 +177,12 @@ abstract class AllianceAutoOpMode extends InitOpMode {
 
     protected TrajectoryActionBuilder addShot(TrajectoryActionBuilder path, boolean closeGateAfter,
                                              double feedSeconds) {
+        return feedThroughOpenGate(path.stopAndAdd(() -> setGateOpen(true)), closeGateAfter, feedSeconds);
+    }
+
+    protected TrajectoryActionBuilder feedThroughOpenGate(TrajectoryActionBuilder path, boolean closeGateAfter,
+                                                          double feedSeconds) {
         return path.stopAndAdd(() -> {
-                    setGateOpen(true);
                     transferMotor.setPower(1.0);
                     intakeMotor.setPower(1.0);
                 })
@@ -269,8 +287,10 @@ abstract class AllianceAutoOpMode extends InitOpMode {
         lightRight.setPosition(open ? INDICATOR_GREEN_POSITION : INDICATOR_RED_POSITION);
     }
 
-    protected void setShooterRpm(double rpm) {
-        shooter.setTargetRpm(rpm);
+    protected void finishHiveTracking() {
+        trackingHive = false;
+        shooter.stop();
+        stopTurretMotor();
     }
 
     protected void stopScoringMechanisms() {

@@ -40,19 +40,17 @@ public class AutoBlue2TipCC extends AllianceAutoOpMode {
     // From the second flower pickup, strafe 32 in left (+Y) and 15 in back (-X).
     private static final Vector2d PARK_POSITION = new Vector2d(47, 61);
 
-    // Turret angles, clockwise from forward: the same as red, since the robot makes the same moves.
-    private static final double FIRST_TURRET_DEGREES = -90.0;
-    private static final double SECOND_TURRET_DEGREES = -170.0;
-    // Flywheel speed for each shot (the same as red).
-    private static final double PRELOAD_RPM = 1750.0;
-    private static final double SECOND_SHOT_RPM = 1750.0;
-    private static final double FLOWER_SHOT_RPM = 1750.0;
     private static final double SPIN_UP_SECONDS = 3.0;
     private static final double FLOWER_INTAKE_SECONDS = 1.5;
     // Shoots the second flower's balls while intaking them.
     private static final double FINAL_SHOT_SECONDS = 5.0;
     private static final double PARK_MAX_WHEEL_SPEED = 80.0;
     private static final ProfileAccelConstraint PARK_ACCEL = new ProfileAccelConstraint(-60.0, 80.0);
+
+    @Override
+    protected Alliance autoAlliance() {
+        return Alliance.BLUE;
+    }
 
     @Override
     protected void runAuto() {
@@ -66,21 +64,13 @@ public class AutoBlue2TipCC extends AllianceAutoOpMode {
 
     private Action buildPreload() {
         return addShot(autoActionBuilder(START_POSE)
-                .stopAndAdd(() -> {
-                    setTurretPositionDegrees(FIRST_TURRET_DEGREES);
-                    setShooterRpm(PRELOAD_RPM);
-                })
                 .waitSeconds(SPIN_UP_SECONDS), true, 3.0)
                 .build();
     }
 
     private Action buildRoute() {
         TrajectoryActionBuilder pickup = autoActionBuilder(START_POSE)
-                .stopAndAdd(() -> {
-                    flowerRampServo.setPosition(FLOWER_RAMP_DOWN);
-                    // Change speed early so the flywheel has the whole drive to settle at the second shot speed.
-                    setShooterRpm(SECOND_SHOT_RPM);
-                })
+                .stopAndAdd(() -> flowerRampServo.setPosition(FLOWER_RAMP_DOWN))
                 .strafeToConstantHeading(FIRST_FLOWER_STAGING)
                 .stopAndAdd(() -> {
                     setGateOpen(false);
@@ -96,7 +86,7 @@ public class AutoBlue2TipCC extends AllianceAutoOpMode {
                 // Turn to face +X, toward the second flower.
                 .turn(CLOCKWISE_QUARTER_TURN)
                 .strafeToConstantHeading(SECOND_SHOT_APPROACH)
-                .stopAndAdd(() -> setTurretPositionDegrees(SECOND_TURRET_DEGREES))
+                .endTrajectory()
                 // Straight right strafe (-Y, since the robot faces +X) into line with the flower.
                 .strafeToConstantHeading(SECOND_FLOWER_STAGING)
                 // Then 10 in forward to the shooting spot.
@@ -104,7 +94,6 @@ public class AutoBlue2TipCC extends AllianceAutoOpMode {
 
         // Second shot: the first flower's balls, from in front of the second flower.
         return addShot(toSecondShot, true)
-                .stopAndAdd(() -> setShooterRpm(FLOWER_SHOT_RPM))
                 // Back up, lower the ramp, then drive forward into the flower.
                 .strafeToConstantHeading(SECOND_FLOWER_RAMP_DOWN)
                 .stopAndAdd(() -> flowerRampServo.setPosition(FLOWER_RAMP_DOWN))
@@ -120,10 +109,10 @@ public class AutoBlue2TipCC extends AllianceAutoOpMode {
                     intakeMotor.setPower(0.0);
                     transferMotor.setPower(0.0);
                     setGateOpen(false);
-                    setShooterRpm(0.0);
+                    finishHiveTracking();
                 })
                 .afterTime(1.5, () -> flowerRampServo.setPosition(FLOWER_RAMP_UP))
-                // Turn the turret from -170 back to its magnet while strafing left, so TeleOp starts zeroed.
+                // Return the turret to its magnet while parking so TeleOp starts zeroed.
                 .afterTime(0.0, returnTurretToMagnet())
                 .strafeToConstantHeading(PARK_POSITION,
                         drive.kinematics.new WheelVelConstraint(PARK_MAX_WHEEL_SPEED), PARK_ACCEL)

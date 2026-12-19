@@ -44,9 +44,7 @@ public class TeleOpRed extends InitOpMode {
         initialize();
         try {
             initializeTurret();
-            // The Limelight tracks the AprilTag cluster and measures distance for auto shooter speed.
-            startLimelight(PIPE_RED_HIVE);
-            // Odometry starts from where the auto ended, or from the default start pose if no auto ran.
+            // Start hive tracking and select the odometry start pose for this alliance.
             initializeTeleOpOdometry(Alliance.RED);
             runDriverControls();
         } finally {
@@ -62,8 +60,6 @@ public class TeleOpRed extends InitOpMode {
         boolean xWasPressed = false;
         // G2 B switches the turret between odometry aiming (the default) and manual aiming.
         boolean bWasPressed = false;
-        // G2 A turns aiming while moving on and off (on by default).
-        boolean aWasPressed = false;
         // Manual speed only: the D-pad sets this RPM.
         double manualRpm = SHOOTER_START_RPM;
         boolean dpadUpWasPressed = false;
@@ -123,14 +119,6 @@ public class TeleOpRed extends InitOpMode {
                 }
                 bWasPressed = bPressed;
 
-                // Controller 2 A turns aiming while moving (the turret lead and the RPM that goes with it) on
-                // and off. Off, the turret and the RPM work as they do with the robot stopped.
-                boolean aPressed = gamepad2.a;
-                if (aPressed && !aWasPressed) {
-                    setMovingShotEnabled(!isMovingShotEnabled());
-                }
-                aWasPressed = aPressed;
-
                 // Any time the turret passes the magnet, that becomes the new zero.
                 updateTurretMagnetRezero();
                 // Aim at the selected CELL's opening. The Limelight corrects the aim with the CELL's AprilTags.
@@ -167,8 +155,7 @@ public class TeleOpRed extends InitOpMode {
                 dpadUpWasPressed = dpadUpPressed;
                 dpadDownWasPressed = dpadDownPressed;
 
-                // While moving, the RPM follows the distance the shot really covers (getShotDistanceMeters()).
-                distanceSpeed.update(getShotDistanceMeters());
+                distanceSpeed.update(getHiveDistanceMeters());
                 shooterRpm = autoSpeed
                         ? Math.max(SHOOTER_MIN_RPM, distanceSpeed.getRpm(SHOOTER_START_RPM))
                         : manualRpm;

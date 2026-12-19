@@ -25,7 +25,6 @@ import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
 import org.firstinspires.ftc.robotcore.external.navigation.Position;
 import org.firstinspires.ftc.teamcode.MecanumDrive;
 import org.firstinspires.ftc.teamcode.PinpointLocalizer;
-import org.firstinspires.ftc.teamcode.subsystem.MovingShot;
 import org.firstinspires.ftc.teamcode.subsystem.Shooter;
 // import org.firstinspires.ftc.teamcode.PIDConstants;
 
@@ -43,7 +42,7 @@ import java.util.concurrent.TimeUnit;
 @Config("TurretAim")
 public abstract class InitOpMode extends LinearOpMode {
 
-    /** The ALLIANCE a TeleOp plays for. It picks the HIVE the turret aims at and the default start pose. */
+    /** Selects the HIVE for aiming and the default TeleOp start pose. */
     protected enum Alliance {
         RED, BLUE
     }
@@ -64,12 +63,7 @@ public abstract class InitOpMode extends LinearOpMode {
     private static final String LIMELIGHT_NAME = "limelight";
     private static final long MAX_RESULT_AGE_MS = 100;
 
-    // Turret angles in this code (setTurretPositionDegrees() and the autos' turret constants) are degrees from
-    // the robot's forward direction, with 0 at the magnet. Positive turns the turret counterclockwise (to the
-    // robot's left, seen from above). The autos' tuned angles show this: Auto Red 2 Tip (CC)'s preload shot uses
-    // -90 while the robot faces the red wall, and the hive is to the robot's right there. Odometry aiming uses
-    // the same direction. If the turret ever aims at the mirror image of the hive (as far to one side as the
-    // hive is to the other), change this to -1.0.
+    // The magnet is zero. Positive turret angles turn counterclockwise from the robot's forward direction.
     private static final double TURRET_DEGREES_PER_CCW_DEGREE = 1.0;
     private static final DcMotor.Direction TURRET_MOTOR_DIRECTION = DcMotor.Direction.FORWARD;
     private static final double TURRET_GEAR_RATIO = 2.75;
@@ -141,7 +135,7 @@ public abstract class InitOpMode extends LinearOpMode {
     // raise it, the far side lower it. NOT TESTED on the robot yet (2026-12-14).
     public static double AIM_IN_FRONT_OF_TAGS_IN = 3.45;
 
-    // In TeleOp, the Limelight tracks the tag cluster center when visible. Odometry carries the aim between
+    // The Limelight tracks the tag cluster center when visible. Odometry carries the aim between
     // frames and supplies the target when the camera loses sight of the cluster.
     // The Limelight turns with the turret, this far in front of the turret's turning point (inches), centered
     // side to side and pointing the same way as the shooter.
@@ -227,23 +221,6 @@ public abstract class InitOpMode extends LinearOpMode {
     // with whether a hive tag is in view.
     private String aimingAtText;
     private double turretAimDegrees = Double.NaN;
-    // Aiming while the robot moves (MovingShot). G2 A turns it on and off.
-    private final MovingShot movingShot = new MovingShot();
-    private boolean movingShotEnabled = true;
-    // This loop's moving aim, or null while it is not used (G2 A off, manual aiming, or the turret not zeroed).
-    private MovingShot.Solution movingShotSolution;
-    // How fast the turret's aim turns (turret degrees per second) while the moving aim is used, for the turret
-    // lag telemetry. NaN while it is not used.
-    private double turretAimRateDegreesPerSecond = Double.NaN;
-    // From the turret's turning point to the aimed CELL's tags' middle this loop (in). The Limelight's distance
-    // is to those tags, so the shooter distance follows this rather than the distance to the aim point.
-    private double tagsDistanceIn = Double.NaN;
-    // The last Limelight distance to the aimed CELL (m), and the odometry distance to its tags' middle (in) when
-    // it was read. getShotDistanceMeters() carries it on from there with odometry.
-    private double shotReferenceMeters = Double.NaN;
-    private double shotReferenceDistanceIn = Double.NaN;
-    // Below this aim speed the turret lag telemetry cannot tell behind from ahead.
-    private static final double TURRET_LAG_MIN_AIM_RATE_DEGREES_PER_SECOND = 10.0;
 
     protected Servo flowerRampServo;
     protected Servo stopperServo;
@@ -326,8 +303,9 @@ public abstract class InitOpMode extends LinearOpMode {
      * Starts the Limelight on a hive pipeline for the OpMode to read.
      * Does nothing more if no Limelight is configured.
      */
-    protected void startLimelight(int pipeline) {
-        requestedPipeline = pipeline;
+    protected void startHiveLimelight(Alliance hiveAlliance) {
+        alliance = hiveAlliance;
+        requestedPipeline = alliance == Alliance.RED ? PIPE_RED_HIVE : PIPE_BLUE_HIVE;
         limelightRequested = true;
 
         limelight = hardwareMap.tryGet(Limelight3A.class, LIMELIGHT_NAME);
@@ -572,7 +550,7 @@ public abstract class InitOpMode extends LinearOpMode {
      * starts from it. If not, it starts from this alliance's default start pose.
      */
     protected void initializeTeleOpOdometry(Alliance teleOpAlliance) {
-        alliance = teleOpAlliance;
+        startHiveLimelight(teleOpAlliance);
         teleOpOdometry = true;
     }
 
@@ -633,9 +611,6 @@ public abstract class InitOpMode extends LinearOpMode {
 
         try {
             PoseVelocity2d velocity = drive.updatePoseEstimate();
-            // The robot's velocity, for aiming while it moves (MovingShot).
-            movingShot.updateVelocity(nowNanos, drive.localizer.getPose().heading.toDouble(),
-                    velocity.linearVel.x, velocity.linearVel.y, velocity.angVel);
             updateOdometryResetButtons();
             if (isStopRequested()) {
                 stopTeleOpDrive();
@@ -690,20 +665,15 @@ public abstract class InitOpMode extends LinearOpMode {
             // The odometry is right again, and older camera positions no longer match it.
             resetAimCorrection();
             cameraHistory.clear();
-            // Nor do the field velocity and the shooter distance measured in the old odometry.
-            movingShot.reset();
-            clearShotReference();
         }
     }
 
     /**
-     * TeleOp: call every loop, after drive.updatePoseEstimate(), with drive.localizer.getPose(). Aims the
+     * Call every tracking loop with the latest drive.localizer.getPose(). Aims the
      * turret at this alliance's HIVE CELL on the robot's half of the field (audience half or far half), in the up
      * position whether the CELL is up or down right now: at its opening, AIM_IN_FRONT_OF_TAGS_IN out from the
      * middle of its AprilTags. When the Limelight sees that CELL's tags, it corrects the odometry's aim at their
-     * middle. While the robot moves, the turret leads the shot (see MovingShot) unless G2 A turned that off.
-     * During manual aiming (G2 B), or before the turret is zeroed, the automatic aim is only displayed. Call
-     * updateTeleOpDrive() first, for the robot's velocity.
+     * middle. During manual aiming (G2 B), or before the turret is zeroed, the automatic aim is only displayed.
      */
     protected void updateTurretOdometryAim(Pose2d pose) {
         double heading = pose.heading.toDouble();
@@ -719,10 +689,9 @@ public abstract class InitOpMode extends LinearOpMode {
         if (audienceCell != aimAtAudienceCell) {
             aimAtAudienceCell = audienceCell;
             // The other CELL gets its own correction from its own tags. The recorded odometry aims were at
-            // the old CELL, and so was the last shooter distance.
+            // the old CELL.
             resetAimCorrection();
             cameraHistory.clear();
-            clearShotReference();
         }
 
         // The middle of the aimed CELL's tags, in the up position.
@@ -754,38 +723,16 @@ public abstract class InitOpMode extends LinearOpMode {
         // The correction compares the camera's view of the tags' middle with odometryAimDegrees, which leaves the
         // shift to the aim point out, so the correction cannot undo it.
         double aimDegrees = AngleUnit.normalizeDegrees(odometryAimDegrees + inFrontShiftDegrees + correction);
-        // Aiming while the robot moves (MovingShot): the turret should point at the aim point's virtual target
-        // now, and it is sent where it should point LOOKAHEAD_S from now, because it runs behind an aim that keeps
-        // moving. Like the shift above, this is left out of odometryAimDegrees. While the robot is stopped, both
-        // are the same as aimDegrees.
-        MovingShot.Solution shotNow = movingShot.solve(nowNanos, 0.0, turretX, turretY, heading,
-                TURRET_FORWARD_OFFSET_IN, TURRET_LEFT_OFFSET_IN, aimX, aimY);
-        tagsDistanceIn = Math.hypot(dx, dy);
-        double commandDegrees = aimDegrees;
-        if (movingShotEnabled && turretAutoTracking && turretZeroedAtMagnet) {
-            MovingShot.Solution shotAhead = movingShot.solve(nowNanos, MovingShot.LOOKAHEAD_S, turretX, turretY,
-                    heading, TURRET_FORWARD_OFFSET_IN, TURRET_LEFT_OFFSET_IN, aimX, aimY);
-            commandDegrees = AngleUnit.normalizeDegrees(
-                    aimDegrees + ccwRadiansToTurretDegrees(shotAhead.aimShiftRad));
-            aimDegrees = AngleUnit.normalizeDegrees(aimDegrees + ccwRadiansToTurretDegrees(shotNow.aimShiftRad));
-            movingShotSolution = shotNow;
-            turretAimRateDegreesPerSecond = ccwRadiansToTurretDegrees(shotNow.aimRateRadPerS);
-        } else {
-            movingShotSolution = null;
-            turretAimRateDegreesPerSecond = Double.NaN;
-        }
-        // Where the turret should point now (with the lead while moving), before travel-limit clamping, also for
-        // manual aiming.
+        // Keep where the turret should point, before travel-limit clamping, also for manual aiming.
         turretAimDegrees = aimDegrees;
 
-        // "in away" is to the aim point, the distance MovingShot looks the flight time up by.
         aimingAtText = String.format("%s CELL, %.0f in away, %.1f deg beside the tags",
-                aimAtAudienceCell ? "AUDIENCE" : "FAR", shotNow.distanceIn, Math.abs(inFrontShiftDegrees));
+                aimAtAudienceCell ? "AUDIENCE" : "FAR", Math.hypot(dx, dy), Math.abs(inFrontShiftDegrees));
 
         if (!turretAutoTracking || !turretZeroedAtMagnet) {
             return;
         }
-        int targetTicks = turretTargetTicks(commandDegrees);
+        int targetTicks = turretTargetTicks(aimDegrees);
         if (!turretVelocityCommanded || targetTicks != commandedTurretTicks) {
             commandTurretPosition(targetTicks);
         }
@@ -795,47 +742,23 @@ public abstract class InitOpMode extends LinearOpMode {
     protected void updateShootReadyLight() {
         boolean speedReady = shooter.isConnected() && shooter.getTargetRpm() > 0.0
                 && Math.abs(shooter.getRpm() - shooter.getTargetRpm()) <= SHOOT_READY_RPM_TOLERANCE;
-        double aimError = turretZeroedAtMagnet && Double.isFinite(turretAimDegrees)
-                ? AngleUnit.normalizeDegrees(turretAimDegrees
-                        - turretMotor.getCurrentPosition() / TURRET_TICKS_PER_DEGREE)
-                : Double.NaN;
+        double aimError = turretAimErrorDegrees();
         boolean aimReady = Math.abs(aimError) <= SHOOT_READY_AIM_TOLERANCE_DEGREES;
         boolean ready = speedReady && aimReady;
         lightLeft.setPosition(ready ? INDICATOR_GREEN_POSITION : INDICATOR_RED_POSITION);
         telemetry.addData("Ready to shoot", ready ? "YES" : "NO");
         telemetry.addData("Turret aim error (deg)", "%.1f", aimError);
-        addTurretLagTelemetry(aimError);
     }
 
-    /**
-     * While the moving aim is used: how far the turret is behind its aim, or ahead of it, while the aim turns.
-     * MovingShot.LOOKAHEAD_S is tuned with this.
-     */
-    private void addTurretLagTelemetry(double aimErrorDegrees) {
-        double rate = turretAimRateDegreesPerSecond;
-        if (!Double.isFinite(rate) || !Double.isFinite(aimErrorDegrees)) {
-            return;
-        }
-        if (Math.abs(rate) < TURRET_LAG_MIN_AIM_RATE_DEGREES_PER_SECOND) {
-            telemetry.addData("Turret lag", "aim not turning");
-            return;
-        }
-        // A turret behind its aim is off in the direction the aim is turning.
-        double lag = Math.signum(rate) * aimErrorDegrees;
-        telemetry.addData("Turret lag", "%.1f deg %s (aim turning %.0f deg/s)",
-                Math.abs(lag), lag >= 0.0 ? "behind" : "ahead", Math.abs(rate));
+    protected boolean isTurretOnTarget() {
+        return Math.abs(turretAimErrorDegrees()) <= SHOOT_READY_AIM_TOLERANCE_DEGREES;
     }
 
-    /**
-     * TeleOp: turns aiming while moving on or off: the turret lead and the shooter distance that goes with it
-     * (see MovingShot and getShotDistanceMeters()). Off, they work as they do with the robot stopped.
-     */
-    protected void setMovingShotEnabled(boolean enabled) {
-        movingShotEnabled = enabled;
-    }
-
-    protected boolean isMovingShotEnabled() {
-        return movingShotEnabled;
+    private double turretAimErrorDegrees() {
+        return turretZeroedAtMagnet && Double.isFinite(turretAimDegrees)
+                ? AngleUnit.normalizeDegrees(turretAimDegrees
+                        - turretMotor.getCurrentPosition() / TURRET_TICKS_PER_DEGREE)
+                : Double.NaN;
     }
 
     /** A counterclockwise angle in radians, as turret degrees (see TURRET_DEGREES_PER_CCW_DEGREE). */
@@ -1091,7 +1014,7 @@ public abstract class InitOpMode extends LinearOpMode {
     }
 
     /**
-     * TeleOp: call every loop, before the turret is aimed. Every time the turret passes the magnet switch,
+     * Call every tracking loop before the turret is aimed. Every time the turret passes the magnet switch,
      * that spot becomes the new zero, so encoder drift cannot build up during the match. The 180 degree
      * travel limits count from that zero.
      */
@@ -1175,13 +1098,13 @@ public abstract class InitOpMode extends LinearOpMode {
     }
 
     /**
-     * TeleOp: call every loop. Reads the Limelight's distance to a hive tag for the shooter's auto speed.
+     * Reads the Limelight's distance to a hive tag for the shooter's auto speed. Call after updating the aim.
      * While the turret aims automatically, only the tags on the aimed
      * CELL count, so the distance belongs to the CELL being shot at. During manual aiming, or before the
      * turret is zeroed, any of this alliance's hive tags count. getHiveDistanceMeters() returns the result.
      */
     protected void updateHiveDistance() {
-        boolean aimedCellOnly = teleOpOdometry && turretAutoTracking && turretZeroedAtMagnet;
+        boolean aimedCellOnly = turretAutoTracking && turretZeroedAtMagnet;
         FiducialResult target = null;
         double targetDistance = Double.NaN;
         boolean tagSeen = false;
@@ -1223,13 +1146,7 @@ public abstract class InitOpMode extends LinearOpMode {
 
         distanceTagId = target == null ? -1 : target.getFiducialId();
         hiveDistanceMeters = targetDistance;
-        if (aimedCellOnly && Double.isFinite(targetDistance) && Double.isFinite(tagsDistanceIn)) {
-            // getShotDistanceMeters() carries this distance on with odometry.
-            shotReferenceMeters = targetDistance;
-            shotReferenceDistanceIn = tagsDistanceIn;
-        }
         addTagDistanceTelemetry(hiveDistanceMeters);
-        addMovingShotTelemetry();
     }
 
     /**
@@ -1238,53 +1155,6 @@ public abstract class InitOpMode extends LinearOpMode {
      */
     protected double getHiveDistanceMeters() {
         return hiveDistanceMeters;
-    }
-
-    /**
-     * TeleOp: the distance to pick the shooter RPM for, in the same terms as getHiveDistanceMeters() (Limelight
-     * camera-to-tag meters). Call after updateHiveDistance(). While the moving aim is used, it starts from the
-     * last Limelight distance to the aimed CELL and follows the odometry from there, so it stays right while the
-     * robot drives with the tags out of view. While the robot moves it is the distance to the virtual target (see
-     * MovingShot): shorter driving toward the hive, longer driving away. Otherwise it is getHiveDistanceMeters().
-     */
-    protected double getShotDistanceMeters() {
-        MovingShot.Solution shot = movingShotSolution;
-        if (shot == null) {
-            return hiveDistanceMeters;
-        }
-        // Measured to the tags' middle like the reference, plus the change the moving aim makes to the distance
-        // to the aim point: none while the robot is stopped.
-        double shotDistanceIn = tagsDistanceIn + (shot.shotDistanceIn - shot.distanceIn);
-        double distance = MovingShot.cameraDistanceForShot(shotReferenceMeters, shotReferenceDistanceIn,
-                shotDistanceIn, LIMELIGHT_FORWARD_OFFSET_IN);
-        return Double.isFinite(distance) ? distance : hiveDistanceMeters;
-    }
-
-    private void clearShotReference() {
-        shotReferenceMeters = Double.NaN;
-        shotReferenceDistanceIn = Double.NaN;
-    }
-
-    private void addMovingShotTelemetry() {
-        if (!teleOpOdometry) {
-            return;
-        }
-        MovingShot.Solution shot = movingShotSolution;
-        if (!movingShotEnabled) {
-            telemetry.addData("Moving shot", "OFF (G2 A turns it on)");
-        } else if (shot == null) {
-            telemetry.addData("Moving shot", turretZeroedAtMagnet
-                    ? "ON, paused while aiming by hand" : "ON, waiting for the turret zero");
-        } else {
-            telemetry.addData("Moving shot", "ON, %.0f in/s, lead %.1f deg, flight %.2f s",
-                    shot.speedInPerS, Math.abs(Math.toDegrees(shot.leadRad)), shot.flightTimeS);
-            double distance = getShotDistanceMeters();
-            if (Double.isFinite(distance)) {
-                telemetry.addData("Distance for RPM (m)", "%.2f", distance);
-            } else {
-                telemetry.addData("Distance for RPM (m)", "Unavailable");
-            }
-        }
     }
 
     private static double tagDistanceMeters(FiducialResult target) {
