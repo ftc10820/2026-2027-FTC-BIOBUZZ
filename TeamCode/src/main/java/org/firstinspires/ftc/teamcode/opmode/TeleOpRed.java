@@ -55,7 +55,8 @@ public class TeleOpRed extends InitOpMode {
     private void runDriverControls() {
         boolean shooterRunning = false;
         double shooterRpm = SHOOTER_START_RPM;
-        // Auto speed picks the RPM from the hive tag distance. G2 X switches to manual.
+        // Auto speed picks the RPM from the hive tag distance, or SHOOTER_NO_TAG_RPM while no hive tag is in
+        // view. G2 X switches to manual.
         boolean autoSpeed = true;
         boolean xWasPressed = false;
         // G2 B switches the turret between odometry aiming (the default) and manual aiming.
@@ -155,9 +156,13 @@ public class TeleOpRed extends InitOpMode {
                 dpadUpWasPressed = dpadUpPressed;
                 dpadDownWasPressed = dpadDownPressed;
 
-                distanceSpeed.update(getHiveDistanceMeters());
+                // Odometry checks the camera distance, so one bad frame cannot change the speed.
+                distanceSpeed.update(getHiveDistanceMeters(), getOdometryHiveDistanceMeters());
+                if (distanceSpeed.isReadingRejected()) {
+                    telemetry.addLine("Camera distance on hold: checking it against odometry");
+                }
                 shooterRpm = autoSpeed
-                        ? Math.max(SHOOTER_MIN_RPM, distanceSpeed.getRpm(SHOOTER_START_RPM))
+                        ? Math.max(SHOOTER_MIN_RPM, distanceSpeed.getRpmWhileTagSeen(SHOOTER_NO_TAG_RPM))
                         : manualRpm;
 
                 transferMotor.setPower(shooterRunning ? 1.0 : 0.0);
@@ -165,7 +170,11 @@ public class TeleOpRed extends InitOpMode {
                 shooter.setTargetRpm(shooterRunning ? shooterRpm : 0.0);
                 shooter.update();
                 updateShootReadyLight();
-                if (shooter.isConnected()) {
+                if (shooter.isConnected() && shooter.isEncoderLost()) {
+                    intendedSpeedLine.setValue("%.0f / ENCODER UNPLUGGED, %s", shooterRpm,
+                            !shooterRunning ? "(shooter off)"
+                                    : String.format("fixed %.2f power, speed unknown", shooter.getPower()));
+                } else if (shooter.isConnected()) {
                     intendedSpeedLine.setValue("%.0f / %.0f %s", shooterRpm, shooter.getRpm(),
                             !shooterRunning ? "(shooter off)" : shooter.isReady() ? "READY" : "spinning up");
                 } else {

@@ -15,6 +15,10 @@ import com.qualcomm.robotcore.util.Range;
  * except that the motor runs at full power whenever the flywheel is far below target,
  * which gives the fastest possible spin-up and recovery after each ball.
  *
+ * If the encoder cable comes out, the encoder reads 0 RPM however hard the motor is driven, and the
+ * PID would run the motor at full power forever. Then it runs at the fixed power that spins the
+ * flywheel at about ENCODER_LOST_RPM instead, until the encoder reads motion again.
+ *
  * Call update() exactly once per OpMode loop. Every value below is in flywheel RPM and
  * motor power (-1 to 1), and can be changed live from FTC Dashboard under "Shooter".
  */
@@ -46,11 +50,22 @@ public class Shooter {
     public static double NOMINAL_VOLTAGE = 12.0;
     public static double VOLTAGE_REFRESH_MS = 100.0;
 
+    // Fixed motor power used when the encoder is detected as unplugged.
+    public static double ENCODER_LOST_POWER = 0.80;
+    // The encoder counts as unplugged when it reads under ENCODER_DEAD_RPM after the motor has had at least
+    // ENCODER_CHECK_POWER for ENCODER_CHECK_S. A working flywheel is well past that speed by then.
+    public static double ENCODER_DEAD_RPM = 50.0;
+    public static double ENCODER_CHECK_POWER = 0.5;
+    public static double ENCODER_CHECK_S = 0.5;
+
     private final DcMotorEx motor;
     private final VoltageSensor voltageSensor;
     private final ElapsedTime loopTimer = new ElapsedTime();
     private final ElapsedTime voltageTimer = new ElapsedTime();
     private final ElapsedTime inToleranceTimer = new ElapsedTime();
+    // How long the encoder has read no motion while the motor had at least ENCODER_CHECK_POWER.
+    private final ElapsedTime encoderStillTimer = new ElapsedTime();
+    private boolean encoderLost;
 
     private double targetRpm;
     private double openLoopPower = Double.NaN;
@@ -112,6 +127,7 @@ public class Shooter {
             readVoltage();
         }
         measuredRpm = motor.getVelocity() * 60.0 / TICKS_PER_FLYWHEEL_REV;
+        checkEncoder();
 
         if (!Double.isNaN(openLoopPower)) {
             power = openLoopPower;
@@ -131,13 +147,24 @@ public class Shooter {
             return;
         }
 
+        if (encoderLost) {
+            // No speed reading: use a safe fixed power instead of the PID controller.
+            power = Range.clip(ENCODER_LOST_POWER, 0.0, 1.0);
+            fullPower = false;
+            inTolerance = false;
+            integral = 0.0;
+            hasLastError = false;
+            sendPower();
+            return;
+        }
+
         double error = targetRpm - measuredRpm;
         fullPower = error > FULL_POWER_BELOW_RPM;
         if (fullPower) {
             power = 1.0;
             integral = 0.0;
         } else {
-            double feedforward = (KS + KV * targetRpm) * NOMINAL_VOLTAGE / batteryVoltage;
+            double feedforward = feedforward(targetRpm);
 
             // Skip long gaps between loops (such as the first loop) so one sample cannot wind up I.
             if (Math.abs(error) < I_ZONE_RPM && dt > 0.0 && dt < 0.25) {
@@ -189,6 +216,11 @@ public class Shooter {
         return fullPower;
     }
 
+    /** True while the encoder reads no motion despite power, so the shooter runs a fixed power. */
+    public boolean isEncoderLost() {
+        return encoderLost;
+    }
+
     /** Time between the last two update() calls. */
     public double getLoopMs() {
         return loopMs;
@@ -196,6 +228,27 @@ public class Shooter {
 
     public boolean isConnected() {
         return motor != null;
+    }
+
+    /** Power to hold this flywheel RPM, from the measured KS and KV, scaled for the battery voltage. */
+    private double feedforward(double rpm) {
+        return (KS + KV * rpm) * NOMINAL_VOLTAGE / batteryVoltage;
+    }
+
+    /**
+     * Uses the power sent last loop, before this loop's is worked out. Any reading of motion means the
+     * encoder is connected, also after it was lost. No motion for ENCODER_CHECK_S with at least
+     * ENCODER_CHECK_POWER on the motor means it is unplugged.
+     */
+    private void checkEncoder() {
+        if (Math.abs(measuredRpm) >= ENCODER_DEAD_RPM) {
+            encoderLost = false;
+            encoderStillTimer.reset();
+        } else if (power < ENCODER_CHECK_POWER) {
+            encoderStillTimer.reset();
+        } else if (encoderStillTimer.seconds() >= ENCODER_CHECK_S) {
+            encoderLost = true;
+        }
     }
 
     private void sendPower() {

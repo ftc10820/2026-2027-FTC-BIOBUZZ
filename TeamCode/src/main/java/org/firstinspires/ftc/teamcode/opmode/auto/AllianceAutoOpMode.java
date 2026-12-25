@@ -13,6 +13,7 @@ import com.acmerobotics.roadrunner.ftc.Actions;
 import com.qualcomm.hardware.limelightvision.LLResult;
 import com.qualcomm.hardware.limelightvision.LLResultTypes.FiducialResult;
 import com.qualcomm.robotcore.util.ElapsedTime;
+import com.qualcomm.robotcore.util.Range;
 
 import org.firstinspires.ftc.teamcode.MecanumDrive;
 import org.firstinspires.ftc.teamcode.opmode.InitOpMode;
@@ -37,8 +38,14 @@ abstract class AllianceAutoOpMode extends InitOpMode {
     protected static final double FLOWER_RAMP_DOWN = 0.0;
     // Both routes used this preload speed before they had a camera distance.
     private static final double PRELOAD_FALLBACK_RPM = 1750.0;
+    // Autos only: the flywheel's target speed stays in this range (shooter shaft RPM) the whole time it runs, whatever
+    // the distance or holdShooterRpm() asks for, so it never has far to change. TeleOp has no such limits.
+    private static final double AUTO_MIN_RPM = 1500.0;
+    private static final double AUTO_MAX_RPM = 1800.0;
     private final DistanceShooterSpeed distanceSpeed = new DistanceShooterSpeed();
     private boolean trackingHive;
+    // NaN: the flywheel speed follows the hive distance. Otherwise the flywheel holds this RPM (holdShooterRpm()).
+    private double heldShooterRpm = Double.NaN;
 
     // While the auto runs, its pose is saved for TeleOp this often, so TeleOp gets the last pose however the
     // auto ends: finished, stopped early, or cut off when AUTO time runs out.
@@ -53,7 +60,7 @@ abstract class AllianceAutoOpMode extends InitOpMode {
     }
 
     @Override
-    public final void runOpMode() {
+    public void runOpMode() {
         // An earlier auto's end pose is out of date now, even if this auto never starts.
         clearAutoEndPose();
         initialize();
@@ -130,12 +137,21 @@ abstract class AllianceAutoOpMode extends InitOpMode {
         updateTurretMagnetRezero();
         updateTurretOdometryAim(drive.localizer.getPose());
         updateHiveDistance();
-        distanceSpeed.update(getHiveDistanceMeters());
-        shooter.setTargetRpm(distanceSpeed.getRpm(PRELOAD_FALLBACK_RPM));
+        // Odometry checks the camera distance, so one bad frame cannot change the speed.
+        distanceSpeed.update(getHiveDistanceMeters(), getOdometryHiveDistanceMeters());
+        boolean held = Double.isFinite(heldShooterRpm);
+        double wantedRpm = held ? heldShooterRpm : distanceSpeed.getRpm(PRELOAD_FALLBACK_RPM);
+        shooter.setTargetRpm(Range.clip(wantedRpm, AUTO_MIN_RPM, AUTO_MAX_RPM));
         shooter.update();
 
         String source = distanceSpeed.isTagVisible() ? "tag" :
                 distanceSpeed.hasDistance() ? "last tag" : "preload fallback";
+        if (held) {
+            // What the distance would give, to compare with the held speed.
+            source = distanceSpeed.hasDistance()
+                    ? String.format("held; distance table says %.0f (%s)", distanceSpeed.getRpm(0.0), source)
+                    : "held; no tag distance yet";
+        }
         telemetry.addData("Shooter target / actual RPM", "%.0f / %.0f (%s)",
                 shooter.getTargetRpm(), shooter.getRpm(), source);
         telemetry.update();
@@ -285,6 +301,20 @@ abstract class AllianceAutoOpMode extends InitOpMode {
     protected void setGateOpen(boolean open) {
         stopperServo.setPosition(open ? STOPPER_OPEN_POSITION : STOPPER_CLOSED_POSITION);
         lightRight.setPosition(open ? INDICATOR_GREEN_POSITION : INDICATOR_RED_POSITION);
+    }
+
+    /** Brings the gate all the way up for a flower intake (STOPPER_FLOWER_POSITION). */
+    protected void setGateForFlower() {
+        stopperServo.setPosition(STOPPER_FLOWER_POSITION);
+        lightRight.setPosition(INDICATOR_RED_POSITION);
+    }
+
+    /**
+     * From now on the flywheel holds rpm (shooter shaft RPM) instead of following the hive distance, so it does
+     * not change speed on the way to a shooting spot whose speed is known. NaN goes back to the distance.
+     */
+    protected void holdShooterRpm(double rpm) {
+        heldShooterRpm = rpm;
     }
 
     protected void finishHiveTracking() {
